@@ -8,7 +8,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M1 Identity & Orgs | PASS com ressalvas (2026-11-30) | registro/login JWT + refresh; memberships; roles; isolamento por tenant com teste adversarial |
 | M2 Candidate Profiles | PASS com ressalvas (2026-11-30) | CRUD de perfil; upload validado; privacidade |
 | M3 Jobs | PASS com ressalvas (2026-11-30) | máquina de estados da vaga; busca/filtros |
-| M4 Applications | pendente | sem duplicidade (índice único); concorrência; desistência |
+| M4 Applications | PASS com ressalvas (2026-11-30) | sem duplicidade (índice único); concorrência; desistência |
 | M5 Pipeline | pendente | transições validadas; histórico; audit |
 | M6 Assessments | pendente | questionários versionados |
 | M7 Interviews & Notifications | pendente | conflito de horários; outbox |
@@ -61,3 +61,22 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
   - O4: microjanela TOCTOU pós-ActorAllowed e FK de OrganizationId em tabelas filhas; O6: rejeição consome 2 permissões do GlobalLimiter encadeado (documentado). Rate limit em memória/single-instance.
   - Heurística de termos sensíveis: falsos positivos conhecidos (ex.: "pessoas com deficiência" é rejeitado, o que impede vagas afirmativas PCD). Decisão de produto em aberto. "race condition/engineer" foi liberado por lookahead.
   - Caminhos anônimos não casados fora de /api/jobs/{id} seguem a fallback policy (401).
+
+## Pendências registradas do M4 (para o M8 e demais)
+- M8: expurgo físico dos binários de currículo após `RetainUntil` e anonimização dos snapshots de candidatura (inclusive por pedido de exclusão aprovado após os 14 dias do M2); até lá nenhum caminho apaga o binário referenciado por uma candidatura.
+- M8: política final de retenção (`Retention:ApplicationMonths`, padrão 12 meses após o fechamento/arquivamento da vaga), criptografia em repouso / object storage privado, sem alegar conformidade integral com a LGPD.
+- M8/M9: varredura com fila persistente e retentativas mais sofisticadas (hoje: serviço de background, 3 tentativas, estado `Error` tratado como não limpo); o ClamAV reduz risco e não prova segurança.
+- M9: rate limits em memória por instância e `ForwardedHeaders` antes do deploy atrás de proxy.
+- M5: movimentações de etapa entram como novos `ApplicationEvent`; recrutador nunca vê `Details`/contato de candidatura `Withdrawn` ou de perfil `Private`.
+
+## Evidência M4
+- `dotnet build`: 0 avisos, 0 erros. `dotnet test`: Architecture 9/9, Unit 350 passed + 2 skipped (symlink), Integration 246/246 (PostgreSQL real; rodada 2x). PASS.
+- Segurança: design review (`M4_DESIGN_REVIEW.md`: 3 BLOCKER de produto/privacidade + 12 IMPORTANT, decididos na spec), QA adversarial independente (`QA_REPORT.md` M4: ADV-001 BLOCKER de privacidade [contato exposto após perfil Private], ADV-002 idempotência, ADV-003 teto diário concorrente), revisão de código (`M4_CODE_REVIEW.md`: 5 IMPORTANT [corrida Apply x DELETE de currículo, deadlock 40P01, scanner Skipped fora de Dev, protocolo ClamAV, download sem teto] demonstrados por TDD e corrigidos) e reverificação independente do diff final: 0 BLOCKER, 0 IMPORTANT.
+- Ressalvas abertas (NÃO declaradas como cobertas):
+  - OPTIONAL não corrigidos: N1 vazamento lento de memória em ResumeScanService._retryAfter; N2 RecruiterApplicationsController.AllowSkipped usa !IsProduction em vez da allowlist Development/Testing (não explorável: o startup já bloqueia); O1 CanShowContact ainda public; O2 CandidateApplicationQueries mistura leitura do candidato e operações do scanner; O4 imutabilidade de ApplicationEvent só no ChangeTracker (sem trigger) e FKs de OrganizationId/ByUserId ausentes; O5 bordas (Retry-After em daily_limit, sentinela If-Match, Enum.TryParse '+1'); O6 docs parcialmente desatualizados. Planejado para o M9.
+  - Falta a seção "M4 rodada 2" completa em docs/QA_REPORT.md (o Antigravity não a gravou); o resultado está nesta evidência e no M4_CODE_REVIEW.md.
+  - Antivírus: ClamAV não foi exercitado contra um daemon real (só servidor TCP falso); validar com `docker compose --profile scan` antes do deploy. Em Production sem scanner o app não inicia.
+  - Exclusão/anonimização de snapshots e expurgo de binários: M8. Sem alegar conformidade integral com a LGPD.
+  - Decisão de produto assumida: download do currículo NÃO depende da visibilidade do perfil (currículo faz parte do Core enviado deliberadamente).
+  - Advisory lock por candidato usa chave derivada do Guid (ok p/ UUIDv4; revisar se migrar para UUIDv7). Backoff do scanner só em memória.
+  - Rate limits em memória/single-instance; CI do GitHub Actions NOT RUN; testes de symlink SKIP no Windows.

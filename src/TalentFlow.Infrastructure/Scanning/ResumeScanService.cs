@@ -1,0 +1,79 @@
+using System.Security.Cryptography;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using TalentFlow.Application.Candidates;
+using TalentFlow.Infrastructure.Persistence;
+
+namespace TalentFlow.Infrastructure.Scanning;
+
+/// <summary>
+/// Scans Pending resumes (including soft-deleted ones an application still references). Infected files are only marked
+/// (quarantine); the binary is retained until the M8 purge. Logs never contain names or content.
+/// </summary>
+public sealed class ResumeScanService(IServiceScopeFactory scopes, IMalwareScanner scanner, IFileStorage storage, TimeProvider time,
+    ILogger<ResumeScanService> logger) : BackgroundService
+{
+    private static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
+    // In-memory backoff: a resume that keeps failing is retried later (5 s, 10 s, 20 s ... capped at 5 min), and does not block the queue head.
+    private readonly Dictionary<Guid, DateTimeOffset> _retryAfter = [];
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(Interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                try { await ScanPendingAsync(stoppingToken); }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
+                catch (Exception) { logger.LogWarning("Resume scan iteration failed."); }
+            }
+        }
+        catch (OperationCanceledException) { /* shutting down */ }
+    }
+
+    public async Task ScanPendingAsync(CancellationToken ct)
+    {
+        using var scope = scopes.CreateScope();
+        var queries = scope.ServiceProvider.GetRequiredService<CandidateApplicationQueries>();
+        var nowForBackoff = time.GetUtcNow();
+        var due = (await queries.PendingScanIdsAsync(50, ct)).Where(id => !_retryAfter.TryGetValue(id, out var at) || at <= nowForBackoff).Take(10).ToList();
+        foreach (var id in due)
+        {
+            var target = await queries.ScanTargetAsync(id, ct);
+            if (target is null) { _retryAfter.Remove(id); continue; }
+            byte[]? bytes = null;
+            await using (var stream = await storage.OpenReadAsync(target.StorageKey, ct))
+            {
+                if (stream is not null) bytes = await ReadBoundedAsync(stream, ct);
+            }
+            if (bytes is null) { await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct); Backoff(id, target.Attempts); continue; }   // missing/oversized: counts a failure
+
+            var sha = Convert.ToHexString(SHA256.HashData(bytes));
+            switch (await scanner.ScanAsync(bytes, ct))
+            {
+                case ScanOutcome.Clean: await queries.RecordScanAsync(id, false, sha, time.GetUtcNow(), ct); break;
+                case ScanOutcome.Infected: await queries.RecordScanAsync(id, true, sha, time.GetUtcNow(), ct); break;
+                case ScanOutcome.Error: await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct); Backoff(id, target.Attempts); break;
+                default: break;   // Unavailable: leave Pending
+            }
+        }
+    }
+
+    private void Backoff(Guid id, int attemptsSoFar) =>
+        _retryAfter[id] = time.GetUtcNow() + TimeSpan.FromSeconds(Math.Min(300, 5 * Math.Pow(2, attemptsSoFar + 1)));
+
+    private static async Task<byte[]?> ReadBoundedAsync(Stream stream, CancellationToken ct)
+    {
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int n;
+        while ((n = await stream.ReadAsync(chunk, ct)) > 0)
+        {
+            if (buffer.Length + n > ClamAvScanner.MaxContentBytes) return null;
+            buffer.Write(chunk, 0, n);
+        }
+        return buffer.ToArray();
+    }
+}

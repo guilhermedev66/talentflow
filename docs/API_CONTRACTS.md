@@ -171,3 +171,60 @@ Role `Candidate`; owner resolved from the token only; `Cache-Control: no-store`.
 | `favorites-write` | favorites `PUT`/`DELETE` | 60/minute | 180/minute |
 
 In-process and single-instance, like M1 and M2. M1 and M2 limits are unchanged.
+
+# M4 API contracts: applications
+
+All M4 responses are private: `Cache-Control: no-store`. Failures use `application/problem+json` without echoing submitted text (cover letter, names, file names).
+
+## Candidate: apply
+
+Role `Candidate`; the applicant is resolved from the token only. Nothing about the snapshot, organization, status or candidate id is read from the body.
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `POST /api/jobs/{jobId}/applications` | `201` application + `ETag`; `200` on an idempotent replay | Body `{ coverLetter?, shareContactInfo, shareProfileDetails }`. `coverLetter` is plain text, at most **2000** characters, no control characters. Authentication is required (this route is not part of the anonymous `/api/jobs` surface). |
+
+Header `Idempotency-Key` (optional, at most **64** characters): scope is **(user, job, key)** and is valid for **24 hours**; the server stores a hash of the normalised body. Same key and same body → the same application (`200`, no new row, no new event). Same key with a different body → `422`. A key never matches another user's request.
+
+Errors:
+
+| Status | Meaning |
+|---|---|
+| `404` | The job is not open (Draft, Paused, Closed, Archived, expired, organization inactive, unknown): one uniform body. |
+| `409` + `code` | `self_application` (the caller has any active membership in the job's organization), `application_already_exists`, `application_withdrawn` (one application per job and candidate forever; no re-applying after withdrawing), `profile_required`, `resume_required` (a current resume that is not `Infected` is mandatory). |
+| `400` | Validation, including `shareProfileDetails=true` while the profile `Visibility` is `Private`. |
+| `422` | `Idempotency-Key` reused with a different body. |
+| `429` | More than **30** applications by the candidate in 24 hours, or a rate limit (see below). |
+
+The job is verified inside the transaction under a shared row lock (`FOR SHARE`); the unique index `(JobId, CandidateUserId)` guarantees a single application when two requests race (one `201`, the other `200` replay or `409`).
+
+## Candidate: read and withdraw
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET /api/candidates/me/applications` | `200 { items, page, pageSize, hasMore }` | Query: `page`, `pageSize` (≤ 50), `page × pageSize ≤ 1000`, `status` (`Active`/`Withdrawn`). Items show the job title and organization name **as snapshotted at apply time**, never internal job or organization data. |
+| `GET /api/candidates/me/applications/{id}` | `200` detail + `ETag` | The owner's complete snapshot and `events` (type and time; `ByUserId` is never returned). Another candidate's id → `404`. |
+| `POST /api/candidates/me/applications/{id}/withdraw` | `200` application + new `ETag` | Body `{ reason? }` (≤ 300). Requires `If-Match`. Order of checks: `404` (not the owner) → `428` (no `If-Match`) / `412` (stale) → state. Repeating on an already withdrawn application returns `200` without a new event (send the current `ETag`). There is no deletion of an application. |
+
+## Recruiter: `/api/organizations/{orgId}/jobs/{jobId}/applications`
+
+Policy `OrganizationRouteMember`; `X-Organization-Id` must equal the route organization. The job is resolved through the tenant and every child by `(application.Id == id && application.JobId == jobId)`. Anything outside the caller's organization, a non-member, an inactive organization or an unknown id → one uniform `404`.
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET .../applications` | `200 { items, page, pageSize, hasMore }` | Filters: `status`, `from`, `to` (application date). `pageSize` ≤ 50, `page × pageSize ≤ 1000`. No ranking, score or automatic ordering other than date. |
+| `GET .../applications/{id}` | `200` detail | Identified by `applicationId`; never `CandidateUserId`. **Core** (name, headline, city/state/country, cover letter, resume reference) is always present. **Details** only while the application is `Active`, the candidate consented (`shareProfileDetails`) **and** the profile is currently `VisibleToApplied`. **Contact** (phone, e-mail) only while `Active`, `shareContactInfo` was given **and** the profile is currently `VisibleToApplied` (the same single rule as Details). For a `Withdrawn` application or a `Private` profile the Details and contact are omitted. |
+| `GET .../applications/{id}/resume` | `200` file | Only if the resume scan status is `Clean` (or `Skipped` in Development/Testing running with `Scanner:Mode=Skipped`), a scanned hash is recorded, the application is inside `RetainUntil` (`null` while the job is open), and the SHA-256 of the served bytes matches both the snapshot and the scanned hash (the registered size is also enforced). `Content-Disposition: attachment` with a fixed name, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: no-store`. `Pending`, `Infected`, `Error` or retention expired → `409`/`404` with no content. The download is audited (actor and application id only). |
+
+## M4 rate limits
+
+| Policy | Applies to | Per user | Per IP |
+|---|---|---|---|
+| `application-apply` | `POST /api/jobs/{jobId}/applications` | 30/hour | 90/hour |
+| `application-withdraw` | `POST .../withdraw` | 30/hour | 90/hour |
+| `application-read-candidate` | candidate `GET` routes | 120/minute | 360/minute |
+| `application-read-recruiter` | recruiter list and detail | 120/minute | 360/minute |
+| `application-resume-download` | recruiter resume download | 60/hour | 180/hour |
+
+Selected by endpoint policy metadata, never by path; `429` is `application/problem+json` with `Retry-After`. In-process and single-instance, like M1-M3.
+

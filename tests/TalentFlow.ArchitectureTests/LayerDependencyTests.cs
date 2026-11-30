@@ -69,7 +69,9 @@ public class LayerDependencyTests
             ["IgnoreQueryFilters"] = [
                 "src/TalentFlow.Infrastructure/Persistence/MembershipQueries.cs",
                 // M3: the single audited entry point for public job reads and candidate favorites.
-                "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs"
+                "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs",
+                // M4: the single audited entry point for a candidate's own applications (and the retained resume of an application).
+                "src/TalentFlow.Infrastructure/Persistence/CandidateApplicationQueries.cs"
             ],
             ["FromSqlRaw"] = migrations,
             ["ExecuteSqlRaw"] = migrations

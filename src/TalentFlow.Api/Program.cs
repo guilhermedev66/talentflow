@@ -14,6 +14,7 @@ using Microsoft.IdentityModel.Tokens;
 using TalentFlow.Api.Authorization;
 using TalentFlow.Infrastructure.Identity;
 using TalentFlow.Infrastructure.Persistence;
+using TalentFlow.Infrastructure.Scanning;
 using TalentFlow.Infrastructure.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -117,6 +118,9 @@ builder.Services.AddScoped<IAuthorizationHandler, OrganizationAdminHandler>();
 builder.Services.AddScoped<IAuthorizationHandler, OrganizationRouteHandler>();
 builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler, OrganizationNotFoundResultHandler>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.PublicJobQueries>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.CandidateApplicationQueries>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.ApplicationService>();
+builder.Services.AddMalwareScanning(builder.Configuration, builder.Environment);
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
     .AddPolicy("OrganizationMember", policy => policy.Requirements.Add(new OrganizationMemberRequirement()))
@@ -161,7 +165,14 @@ builder.Services.AddRateLimiter(options =>
     AddPolicy(options, "job-public-detail", 120, TimeSpan.FromMinutes(1));
     var jobWriteIp = AddUserOrIpPolicy(options, "job-write", 120, 360, TimeSpan.FromMinutes(1));
     var favoritesIp = AddUserOrIpPolicy(options, "favorites-write", 60, 180, TimeSpan.FromMinutes(1));
-    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
+    // M4 policies (per user + chained per-IP ceiling, selected by endpoint metadata).
+    var appApplyIp = AddUserOrIpPolicy(options, "application-apply", 30, 90, TimeSpan.FromHours(1));
+    var appWithdrawIp = AddUserOrIpPolicy(options, "application-withdraw", 30, 90, TimeSpan.FromHours(1));
+    var appCandidateReadIp = AddUserOrIpPolicy(options, "application-read-candidate", 120, 360, TimeSpan.FromMinutes(1));
+    var appRecruiterReadIp = AddUserOrIpPolicy(options, "application-read-recruiter", 120, 360, TimeSpan.FromMinutes(1));
+    var appResumeDownloadIp = AddUserOrIpPolicy(options, "application-resume-download", 60, 180, TimeSpan.FromHours(1));
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
+        jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
         candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));
     AddPolicy(options, "membership-write", 30, TimeSpan.FromMinutes(1));

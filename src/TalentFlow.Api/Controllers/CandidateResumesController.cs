@@ -10,17 +10,18 @@ using TalentFlow.Infrastructure.Persistence;
 namespace TalentFlow.Api.Controllers;
 
 [Route("api/candidates/me/resumes")]
-public sealed class CandidateResumesController(ApplicationDbContext db, TimeProvider time, IFileStorage storage)
+public sealed class CandidateResumesController(ApplicationDbContext db, TimeProvider time, IFileStorage storage, IMalwareScanner scanner,
+    CandidateApplicationQueries applicationQueries)
     : CandidateControllerBase(db, time)
 {
     // 5 MB payload + 64 KB of multipart overhead.
     private const long RequestLimit = 5L * 1024 * 1024 + 64 * 1024;
 
     public sealed record ResumeResponse(Guid Id, string OriginalFileName, string ContentType, long SizeBytes, string Sha256,
-        DateTimeOffset UploadedAt, bool IsCurrent);
+        DateTimeOffset UploadedAt, bool IsCurrent, string ScanStatus);
 
     private static ResumeResponse ToDto(ResumeFile r) =>
-        new(r.Id, r.OriginalFileName, r.ContentType, r.SizeBytes, r.Sha256, r.UploadedAt, r.IsCurrent);
+        new(r.Id, r.OriginalFileName, r.ContentType, r.SizeBytes, r.Sha256, r.UploadedAt, r.IsCurrent, r.ScanStatus.ToString());
 
     [HttpPost, EnableRateLimiting("candidate-upload")]
     [RequestSizeLimit(RequestLimit), RequestFormLimits(MultipartBodyLengthLimit = RequestLimit)]
@@ -67,6 +68,8 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
         ResumeFile resume;
         try { resume = new ResumeFile(profile.Id, originalName, validation.Kind!.Value, buffer.Length, sha256, Time.GetUtcNow(), isCurrent: !hasCurrent); }
         catch (CandidateValidationException) { return BadFile(); }
+        // Explicit "no scanner" mode (Development/Testing only): the file is marked Skipped instead of waiting for a scan.
+        if (scanner.Mode == ScannerMode.Skipped) resume.MarkSkipped(Time.GetUtcNow());
 
         var stored = false;
         try
@@ -112,7 +115,7 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
         var profileId = await ProfileIdAsync(ct);
         if (profileId is null) return Missing();
         var resume = await Db.ResumeFiles.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.CandidateProfileId == profileId, ct);
-        if (resume is null) return Missing();
+        if (resume is null || resume.ScanStatus == ScanStatus.Infected) return Missing();   // infected files are quarantined
         var stream = await storage.OpenReadAsync(resume.StorageKey, ct);
         if (stream is null) return Missing();
 
@@ -131,14 +134,20 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
         await using var tx = await Db.Database.BeginTransactionAsync(ct);
         var profile = await LockProfileAsync(ct);
         if (profile is null) return Missing();
-        var resume = await Db.ResumeFiles.SingleOrDefaultAsync(x => x.Id == id && x.CandidateProfileId == profile.Id, ct);
+        // Exclusive row lock on the resume: an application being created holds it FOR SHARE, so the retention check below is exact.
+        var resume = await Db.ResumeFiles.FromSqlInterpolated($"""
+                SELECT * FROM "ResumeFiles" WHERE "Id" = {id} AND "CandidateProfileId" = {profile.Id} FOR UPDATE
+                """).SingleOrDefaultAsync(ct);
         if (resume is null) return Missing();
         var key = resume.StorageKey;
         resume.Delete(Time.GetUtcNow());
         Audit("candidate.resume.deleted", "ResumeFile", resume.Id.ToString());
         await Db.SaveChangesAsync(ct);
+        // Re-verify retention while still holding the lock: no new application can reference this resume after this point.
+        var retained = await applicationQueries.IsResumeRetainedAsync(resume.Id, Time.GetUtcNow(), ct);
         await tx.CommitAsync(ct);
-        await storage.DeleteAsync(key, CancellationToken.None);
+        // The binary of a resume that a retained application references is kept (physical purge is a later milestone).
+        if (!retained) await storage.DeleteAsync(key, CancellationToken.None);
         return NoContent();
     }
 
@@ -149,7 +158,7 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
         var profile = await LockProfileAsync(ct);
         if (profile is null) return Missing();
         var target = await Db.ResumeFiles.SingleOrDefaultAsync(x => x.Id == id && x.CandidateProfileId == profile.Id, ct);
-        if (target is null) return Missing();
+        if (target is null || target.ScanStatus == ScanStatus.Infected) return Missing();
         if (!target.IsCurrent)
         {
             var others = await Db.ResumeFiles.Where(x => x.CandidateProfileId == profile.Id && x.IsCurrent && x.Id != id).ToListAsync(ct);

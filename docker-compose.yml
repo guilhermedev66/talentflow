@@ -12,5 +12,19 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  # Optional malware scanner for resume uploads. Start with: docker compose --profile scan up -d clamav
+  # Point the API at it with Scanner:Mode=ClamAv, Scanner:ClamAv:Host=127.0.0.1, Scanner:ClamAv:Port=3310.
+  clamav:
+    image: clamav/clamav:stable
+    profiles: ["scan"]
+    ports: ["127.0.0.1:3310:3310"]
+    volumes: [clamdb:/var/lib/clamav]
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
 volumes:
   pgdata:
+  clamdb:

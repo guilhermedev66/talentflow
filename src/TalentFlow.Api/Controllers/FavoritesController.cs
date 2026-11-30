@@ -29,8 +29,8 @@ public sealed class FavoritesController(ApplicationDbContext db, TimeProvider ti
     {
         var userId = UserId();
         await using var tx = await Db.Database.BeginTransactionAsync(ct);
-        // Serialize the cap check per user.
-        await Db.Users.FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\" = {userId} FOR UPDATE").SingleOrDefaultAsync(ct);
+        // Serialize the cap check per user with a transaction-scoped advisory lock (no row lock on AspNetUsers).
+        await Db.LockUserAsync(AdvisoryLocks.FavoritesScope, userId, ct);
 
         if (!await queries.IsPublicAsync(jobId, Time.GetUtcNow(), ct)) return Missing();
         if (await Db.JobFavorites.AnyAsync(f => f.CandidateUserId == userId && f.JobId == jobId, ct))

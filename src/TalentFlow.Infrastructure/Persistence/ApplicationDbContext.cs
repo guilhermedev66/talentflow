@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using TalentFlow.Domain;
 using TalentFlow.Domain.Candidates;
 using TalentFlow.Domain.Jobs;
+using TalentFlow.Domain.Applications;
 using TalentFlow.Infrastructure.Identity;
 
 namespace TalentFlow.Infrastructure.Persistence;
@@ -29,6 +30,8 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     public DbSet<JobRequirement> JobRequirements => Set<JobRequirement>();
     public DbSet<JobStatusHistory> JobStatusHistories => Set<JobStatusHistory>();
     public DbSet<JobFavorite> JobFavorites => Set<JobFavorite>();
+    public DbSet<JobApplication> Applications => Set<JobApplication>();
+    public DbSet<ApplicationEvent> ApplicationEvents => Set<ApplicationEvent>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -154,10 +157,13 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.Property(x => x.OriginalFileName).HasMaxLength(TextRules.MaxFileNameLength).IsRequired();
             e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.Sha256).HasMaxLength(64).IsRequired();
+            e.Property(x => x.ScanStatus).HasConversion<string>().HasMaxLength(20).HasDefaultValue(ScanStatus.Pending);
+            e.Property(x => x.ScannedSha256).HasMaxLength(64);
             e.Ignore(x => x.ContentType);
             e.Ignore(x => x.DownloadFileName);
             e.HasOne<CandidateProfile>().WithMany().HasForeignKey(x => x.CandidateProfileId).OnDelete(DeleteBehavior.Cascade);
             e.HasIndex(x => x.StorageKey).IsUnique();
+            e.HasIndex(x => x.UploadedAt).HasFilter("\"ScanStatus\" = 'Pending'").HasDatabaseName("IX_ResumeFiles_PendingScan");
             e.HasIndex(x => x.CandidateProfileId);
             e.HasIndex(x => x.CandidateProfileId).IsUnique().HasFilter("\"IsCurrent\" = TRUE AND \"DeletedAt\" IS NULL").HasDatabaseName("IX_ResumeFiles_OneCurrentPerProfile");
             e.HasQueryFilter(x => x.DeletedAt == null); // soft-deleted resumes are invisible everywhere
@@ -223,6 +229,44 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasIndex(x => x.JobId);
         });
 
+
+        // M4 applications: tenant scoped; one per (job, candidate); the snapshot is jsonb and never rewritten.
+        builder.Entity<JobApplication>(e =>
+        {
+            e.ToTable("Applications");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.CoverLetter).HasMaxLength(JobApplication.MaxCoverLetter);
+            e.Property(x => x.WithdrawReason).HasMaxLength(JobApplication.MaxWithdrawReason);
+            e.Property(x => x.JobTitleSnapshot).HasMaxLength(JobRules.MaxTitle).IsRequired();
+            e.Property(x => x.OrganizationNameSnapshot).HasMaxLength(200).IsRequired();
+            e.Property(x => x.CoreSnapshot).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.DetailsSnapshot).HasColumnType("jsonb");
+            e.Property(x => x.ContactSnapshot).HasColumnType("jsonb");
+            e.Property(x => x.ConsentVersion).HasMaxLength(40).IsRequired();
+            e.Property(x => x.ResumeSha256).HasMaxLength(64).IsRequired();
+            e.Property(x => x.ResumeContentType).HasMaxLength(120).IsRequired();
+            e.Property(x => x.IdempotencyKey).HasMaxLength(JobApplication.MaxIdempotencyKeyLength);
+            e.Property(x => x.IdempotencyBodyHash).HasMaxLength(64);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CandidateUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ResumeFile>().WithMany().HasForeignKey(x => x.ResumeFileId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.JobId, x.CandidateUserId }).IsUnique();
+            e.HasIndex(x => new { x.CandidateUserId, x.JobId, x.IdempotencyKey }).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL")
+                .HasDatabaseName("IX_Applications_Idempotency");
+            e.HasIndex(x => new { x.OrganizationId, x.JobId, x.AppliedAt });
+            e.HasIndex(x => new { x.CandidateUserId, x.AppliedAt });
+        });
+        builder.Entity<ApplicationEvent>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);
+            e.HasOne<JobApplication>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.ApplicationId, x.At });
+            e.HasIndex(x => x.OrganizationId);
+        });
+
         foreach (var entityType in builder.Model.GetEntityTypes().Where(t => typeof(ITenantEntity).IsAssignableFrom(t.ClrType)))
         {
             var method = typeof(ApplicationDbContext).GetMethod(nameof(ApplyTenantFilter), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
@@ -253,6 +297,9 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     private void ValidateTenantWrites()
     {
         ChangeTracker.DetectChanges();
+        // The application history is append-only.
+        if (ChangeTracker.Entries<ApplicationEvent>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Application events are immutable.");
         foreach (var entry in ChangeTracker.Entries().Where(e => e.Entity is ITenantEntity))
         {
             var entity = (ITenantEntity)entry.Entity;

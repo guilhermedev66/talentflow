@@ -2,6 +2,12 @@ namespace TalentFlow.Domain.Candidates;
 
 public enum ResumeKind { Pdf = 1, Docx = 2 }
 
+/// <summary>
+/// Malware scan state. Recruiters only download Clean files (or Skipped ones when the environment explicitly runs without a scanner,
+/// never in Production). Infected files are quarantined: nobody can download them and they cannot be used to apply.
+/// </summary>
+public enum ScanStatus { Pending = 1, Clean = 2, Infected = 3, Error = 4, Skipped = 5 }
+
 /// <summary>Metadata of a private resume binary. StorageKey is a server generated GUID and never derives from the uploaded name.</summary>
 public sealed class ResumeFile
 {
@@ -30,6 +36,12 @@ public sealed class ResumeFile
     public DateTimeOffset UploadedAt { get; private set; }
     public bool IsCurrent { get; private set; }
     public DateTimeOffset? DeletedAt { get; private set; }
+    public ScanStatus ScanStatus { get; private set; } = ScanStatus.Pending;
+    /// <summary>SHA-256 of the exact bytes that were scanned; the download re-checks the served bytes against it.</summary>
+    public string? ScannedSha256 { get; private set; }
+    public int ScanAttempts { get; private set; }
+    public DateTimeOffset? ScannedAt { get; private set; }
+    public const int MaxScanAttempts = 3;
 
     public string ContentType => Kind == ResumeKind.Pdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     /// <summary>Fixed download name; the original file name is never used in headers.</summary>
@@ -40,6 +52,29 @@ public sealed class ResumeFile
         if (DeletedAt is not null) throw new InvalidOperationException("Deleted resume cannot be changed.");
         IsCurrent = value;
     }
+
+    /// <summary>Explicit "no scanner" mode for Development/Testing only.</summary>
+    public void MarkSkipped(DateTimeOffset now)
+    {
+        ScanStatus = ScanStatus.Skipped; ScannedSha256 = Sha256; ScannedAt = now;
+    }
+
+    public void ApplyScanResult(bool infected, string scannedSha256, DateTimeOffset now)
+    {
+        ScanStatus = infected ? ScanStatus.Infected : ScanStatus.Clean;
+        ScannedSha256 = scannedSha256; ScannedAt = now; IsCurrent = infected ? false : IsCurrent;
+    }
+
+    /// <summary>Records a failed scan attempt; after <see cref="MaxScanAttempts"/> the status becomes Error (treated as not clean).</summary>
+    public void RecordScanFailure(DateTimeOffset now)
+    {
+        ScanAttempts++;
+        if (ScanAttempts >= MaxScanAttempts) { ScanStatus = ScanStatus.Error; ScannedAt = now; }
+    }
+
+    /// <summary>Whether a recruiter may download this file. Error, Pending and Infected are never downloadable.</summary>
+    public bool IsDownloadableByRecruiter(bool allowSkipped) =>
+        ScanStatus == ScanStatus.Clean || (allowSkipped && ScanStatus == ScanStatus.Skipped);
 
     public void Delete(DateTimeOffset now)
     {

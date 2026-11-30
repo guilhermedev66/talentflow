@@ -83,3 +83,37 @@ Job `description` and requirement `text` are checked against a documented list o
 - Public data can be scraped within the rate limits; the API does not try to prevent scraping of published jobs.
 - Search uses simple `ILIKE` on title/description/location without a text-search index; the page cap, term cap and command timeout bound the cost, but a dedicated index is future work.
 - Account deletion and the `Restrict` foreign keys that reference users (`Job.CreatedByUserId`, `JobStatusHistory.ByUserId`, `JobFavorite.CandidateUserId`) are handled in M8.
+
+## M4 security notes: applications
+
+### Snapshot, consent and visibility
+
+- The application stores an immutable snapshot generated on the server in three parts: **Core** (name, headline, location, cover letter; always visible to the owning organization), **Details** (summary, education, experience, certifications, skills, languages, links) and **Contact** (phone, e-mail). Details are stored only if the candidate sent `shareProfileDetails=true` and the profile was `VisibleToApplied` at that moment (a `Private` profile gets `400`); Contact only with `shareContactInfo=true`. The consent and its text version (`m4-consent-v1`) are recorded with the application.
+- The visibility rule is applied **at read time**: Details and contact are hidden from the recruiter when the application is `Withdrawn` or the profile later becomes `Private`. The stored history is not rewritten, and the global profile is never read "live" to fill content; only its `Visibility` flag is consulted.
+- Recruiter responses never contain `CandidateUserId`; the identifier is `applicationId`.
+- `ApplicationEvent` is append-only: the `DbContext` rejects updates and deletes. The event's `ByUserId` is never returned.
+
+### Authorization and data access
+
+- `CandidateApplicationQueries` is the new entry in the `IgnoreQueryFilters` allowlist (with `MembershipQueries` and `PublicJobQueries`; `LayerDependencyTests` enforces it). It exists because a candidate's own applications live in many organizations and cannot be read through a single tenant filter; every candidate query is filtered by `CandidateUserId == sub`, and the retained resume lookup is tied to one application that the tenant filter has already scoped. Recruiter reads use the normal tenant filter.
+- Lock order for applying is advisory(user) → Job (`FOR SHARE`) → ResumeFile (`FOR SHARE`) → Application. Applying first takes a transaction-scoped `pg_advisory_xact_lock` derived from the candidate id (two deterministic int32 keys), which serializes that candidate's applies so the 30-per-day cap cannot be exceeded by simultaneous requests to different jobs. It is deliberately NOT a row lock on `AspNetUsers`: that would deadlock with job transitions (foreign keys take `FOR KEY SHARE` on the user row) and would block refresh/logout. Favorites use the same mechanism with another scope. The resume read is `FOR SHARE` and deleting a resume takes `FOR UPDATE` on it, re-checks retention under that lock, and only then removes the binary after commit; so a resume referenced by an application being created is never purged. An exact replay of the caller's own `Idempotency-Key` is resolved before the job must be open (it only reads and returns the caller's own application, so a retry after a timeout still works after the job closed). Withdrawing locks only the application row, so no cycle is possible. The unique index `(JobId, CandidateUserId)` decides races.
+- An active membership in the job's organization (any role) blocks applying (`409 self_application`), checked in the same transaction.
+- Applying requires an open job, a profile with a name and a current resume that is not `Infected`. Limit of 30 applications per candidate per 24 hours.
+
+### Malware scanning of resumes
+
+- `IMalwareScanner` (Application layer) with a ClamAV adapter that speaks `INSTREAM` over TCP. The host and port come **only** from configuration (`Scanner:Mode`, `Scanner:ClamAv:Host`, `Scanner:ClamAv:Port`), never from user input; timeout 10 s; size limited to the upload limit.
+- States: `Pending → Clean | Infected | Error` (up to 3 attempts, `Error` is treated as not clean) and `Skipped`. A background service scans `Pending` files; `Infected` files are quarantined (nobody can download them, they are no longer the current resume and cannot be used to apply). The scan records the SHA-256 of the scanned bytes and the recruiter download re-checks the served bytes against it.
+- **Environment policy (fail closed):** `Scanner:Mode=Skipped` is allowed only in Development and Testing. Any other environment (Production, Staging, any unknown name) must configure `Scanner:Mode=ClamAv` with a valid `Scanner:ClamAv:Host`/`Port`; otherwise the application refuses to start with a clear message. Recruiters download only `Clean` files (or `Skipped` in Development/Testing), and a file without a recorded scanned hash is refused. The ClamAV adapter accepts only the exact reply `stream: OK` (NUL terminated) as clean; any other, empty, truncated, oversized or timed-out reply is `Error`, never `Clean`. Failed scans are retried with backoff and the pending queue has a partial index.
+- ClamAV reduces risk; it does not prove that a file is safe. An optional `clamav` service is available in `docker-compose.yml` under the `scan` profile (bound to `127.0.0.1:3310`); it is not required by the tests, which use a fake scanner and a fake TCP server.
+
+### Retention
+
+- `RetainUntil` is NULL (retained) while the job is open (Published or Paused) and is set to the date the job was closed or archived + `Retention:ApplicationMonths` (default 12) only on that transition. A resume referenced by an application is never physically deleted: the candidate's `DELETE` only sets `DeletedAt` and the binary stays while an application references it inside the retention period. Physical purge and snapshot anonymisation happen in M8. This is not a claim of full LGPD compliance.
+
+### Decisions and limitations
+
+- No ranking, score or automated decision; a cover letter and any free text are plain text, shown as sent, and the frontend must escape them. Human review of free text remains necessary.
+- No application content, cover letter, snapshot or file name goes to logs, audit rows or error messages; `AuditEvent` holds actor, organization, action and ids.
+- Limitations: rate limits are in process memory per instance; the scan queue is the database state (no persistent queue with sophisticated retry/backoff); account deletion and the `Restrict` foreign keys that reference users are handled in M8.
+

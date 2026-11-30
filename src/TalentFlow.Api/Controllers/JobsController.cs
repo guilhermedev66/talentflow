@@ -18,7 +18,7 @@ namespace TalentFlow.Api.Controllers;
 [Authorize(Policy = "OrganizationRouteMember")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/organizations/{orgId:guid}/jobs")]
-public sealed class JobsController(ApplicationDbContext db, TimeProvider time) : ControllerBase
+public sealed class JobsController(ApplicationDbContext db, TimeProvider time, IConfiguration configuration) : ControllerBase
 {
     public sealed record JobRequest(string? Title, string? Description, string? Location, string? WorkMode, string? EmploymentType,
         string? Seniority, decimal? SalaryMin, decimal? SalaryMax, string? Currency, bool ShowSalary, DateTimeOffset? ClosesAt);
@@ -185,6 +185,12 @@ public sealed class JobsController(ApplicationDbContext db, TimeProvider time) :
         catch (JobStateException) { return Conflict409(); }
 
         Audit(action, orgId, userId, job.Id);
+        if (to is JobStatus.Closed or JobStatus.Archived)
+        {
+            // Retention of the applications (and the resumes they reference) now runs from the end of the job. Same transaction.
+            var retainUntil = now.AddMonths(TalentFlow.Infrastructure.Services.ApplicationService.RetentionMonths(configuration));
+            await db.Applications.Where(a => a.JobId == job.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.RetainUntil, retainUntil), ct);
+        }
         if (await SaveAsync(tx, ct) is { } failure) return failure;
         Response.Headers.ETag = JobApiSupport.ETag(job.RowVersion);
         return Ok(ToResponse(job));

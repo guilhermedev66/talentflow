@@ -20,3 +20,7 @@
 - M3: leitura pública SÓ via PublicJobQueries (única exceção de IgnoreQueryFilters além de MembershipQueries); NÃO criar middleware que responda antes de UseAuthentication/UseRateLimiter (virou superfície anônima sem limite). Cache-Control: no-store em TODA não-200 de /api/jobs; public max-age=30 só no 200 anônimo; Vary preserva Origin do CORS.
 - Job.Touch precisa avançar UpdatedAt de forma monotônica, senão o EF não emite UPDATE e o xmin/ETag não muda.
 - Heurística de termos sensíveis: testar sempre com termos legítimos de TI (race condition) antes de endurecer; aplicar também ao Title.
+- M4: NUNCA travar AspNetUsers FOR UPDATE fora do AuthService (deadlock com FOR KEY SHARE das FKs, ex.: JobStatusHistory.ByUserId); serialização por candidato = AdvisoryLocks (pg_advisory_xact_lock int,int). Ordem: advisory -> Job FOR SHARE -> ResumeFile FOR SHARE -> Application.
+- RetainUntil = NULL enquanto a vaga está aberta (null = retido); só vira fechamento+12 meses em Closed/Archived. Delete de currículo: reverificar retenção sob lock antes de apagar o binário.
+- Privacidade do recrutador: UMA função central (RevealTo(visibility)) decide Details/contato; nunca ler perfil ao vivo; Withdrawn ou perfil Private oculta Details e contato.
+- Antigravity relata corretamente o resultado de testes, mas `maestri ask` volta cedo enquanto roda `dotnet test`; para não girar notificações, dar-lhe trabalho de leitura longo (reverificação) em vez de re-enfileirar esperas.
