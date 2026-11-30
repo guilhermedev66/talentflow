@@ -14,7 +14,8 @@ public class JobApplicationTests
         var orgId = Guid.NewGuid();
         var jobId = Guid.NewGuid();
         var retainUntil = Now.AddMonths(12);
-        var app = new JobApplication(jobId, orgId, UserId, "Backend Engineer", "Acme", "Hello", snapshot, true, true, resume, "key-1", "hash", retainUntil, Now);
+        var stageId = Guid.NewGuid();   // M5 adjustment: new required constructor argument
+        var app = new JobApplication(jobId, orgId, UserId, "Backend Engineer", "Acme", "Hello", snapshot, true, true, resume, "key-1", "hash", retainUntil, stageId, Now);
 
         Assert.NotEqual(Guid.Empty, app.Id);
         Assert.Equal(jobId, app.JobId);
@@ -39,6 +40,8 @@ public class JobApplicationTests
         Assert.Equal(retainUntil, app.RetainUntil);
         Assert.Equal("key-1", app.IdempotencyKey);
         Assert.Null(app.WithdrawnAt);
+        Assert.Equal(stageId, app.CurrentStageId);
+        Assert.Equal(Now, app.StageEnteredAt);
     }
 
     [Theory]
@@ -48,7 +51,7 @@ public class JobApplicationTests
     public void Empty_ids_are_rejected(bool emptyJob, bool emptyOrg, bool emptyUser)
     {
         Assert.Throws<ArgumentException>(() => new JobApplication(emptyJob ? Guid.Empty : Guid.NewGuid(), emptyOrg ? Guid.Empty : Guid.NewGuid(),
-            emptyUser ? Guid.Empty : UserId, "T", "O", null, Snapshot(), true, true, Resume(), null, null, Now.AddMonths(12), Now));
+            emptyUser ? Guid.Empty : UserId, "T", "O", null, Snapshot(), true, true, Resume(), null, null, Now.AddMonths(12), Guid.NewGuid(), Now));
     }
 
     [Fact]
@@ -177,13 +180,15 @@ public class JobApplicationTests
     }
 
     // ----- visibility -----
+    // M5 adjustment: CanShowDetails/CanShowContact are no longer public; RevealTo is the single rule. Active and Hired show
+    // (with consent and a VisibleToApplied profile); Rejected and Withdrawn hide both.
 
     [Fact]
     public void Details_are_shown_only_when_active_consented_and_profile_is_visible()
     {
         var app = MakeApplication(shareDetails: true);
-        Assert.True(app.CanShowDetails(ProfileVisibility.VisibleToApplied));
-        Assert.False(app.CanShowDetails(ProfileVisibility.Private));
+        Assert.True(app.RevealTo(ProfileVisibility.VisibleToApplied).Details);
+        Assert.False(app.RevealTo(ProfileVisibility.Private).Details);
     }
 
     [Fact]
@@ -191,25 +196,35 @@ public class JobApplicationTests
     {
         var app = MakeApplication(shareDetails: true);
         app.Withdraw(null, Now.AddDays(1));
-        Assert.False(app.CanShowDetails(ProfileVisibility.VisibleToApplied));
+        Assert.False(app.RevealTo(ProfileVisibility.VisibleToApplied).Details);
     }
 
     [Fact]
     public void Details_are_hidden_without_consent_or_without_a_details_snapshot()
     {
         var noConsent = MakeApplication(shareDetails: false);
-        Assert.False(noConsent.CanShowDetails(ProfileVisibility.VisibleToApplied));
+        Assert.False(noConsent.RevealTo(ProfileVisibility.VisibleToApplied).Details);
         Assert.Null(noConsent.DetailsSnapshot);
     }
 
     [Fact]
-    public void Contact_is_shown_only_when_active_and_consented()
+    public void Contact_is_shown_only_when_active_consented_and_profile_visible()
     {
-        Assert.True(MakeApplication(shareContact: true).CanShowContact);
-        Assert.False(MakeApplication(shareContact: false).CanShowContact);
+        Assert.True(MakeApplication(shareContact: true).RevealTo(ProfileVisibility.VisibleToApplied).Contact);
+        Assert.False(MakeApplication(shareContact: false).RevealTo(ProfileVisibility.VisibleToApplied).Contact);
+        Assert.False(MakeApplication(shareContact: true).RevealTo(ProfileVisibility.Private).Contact);
         var withdrawn = MakeApplication(shareContact: true);
         withdrawn.Withdraw(null, Now.AddDays(1));
-        Assert.False(withdrawn.CanShowContact);
+        Assert.False(withdrawn.RevealTo(ProfileVisibility.VisibleToApplied).Contact);
+    }
+
+    [Fact]
+    public void Withdraw_only_applies_to_active_applications()
+    {
+        // M5 adjustment: Withdraw is Active-only (already Withdrawn -> null; Rejected/Hired -> ApplicationStateException).
+        var app = MakeApplication();
+        Assert.NotNull(app.Withdraw(null, Now.AddDays(1)));
+        Assert.Null(app.Withdraw(null, Now.AddDays(2)));
     }
 
     [Fact]

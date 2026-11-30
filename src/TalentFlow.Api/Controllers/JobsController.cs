@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using TalentFlow.Domain;
 using TalentFlow.Domain.Jobs;
+using TalentFlow.Domain.Pipeline;
 using TalentFlow.Infrastructure.Persistence;
 
 namespace TalentFlow.Api.Controllers;
@@ -108,6 +109,7 @@ public sealed class JobsController(ApplicationDbContext db, TimeProvider time, I
         catch (JobStateException) { return Conflict409(); }
 
         db.Jobs.Add(job);
+        db.JobStages.AddRange(StageTemplate.Create(job));   // default 7-stage pipeline, same transaction
         Audit("job.created", orgId, userId, job.Id);
         if (await SaveAsync(tx, ct) is { } failure) return failure;
         Response.Headers.ETag = JobApiSupport.ETag(job.RowVersion);

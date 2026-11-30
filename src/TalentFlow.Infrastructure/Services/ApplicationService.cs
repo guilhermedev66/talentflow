@@ -18,7 +18,7 @@ public enum ApplyOutcome
 public sealed record ApplyInput(string? CoverLetter, bool ShareContactInfo, bool ShareProfileDetails);
 public sealed record ApplyResult(ApplyOutcome Outcome, JobApplication? Application);
 
-public enum WithdrawOutcome { Withdrawn, AlreadyWithdrawn, NotFound, PreconditionRequired, PreconditionFailed }
+public enum WithdrawOutcome { Withdrawn, AlreadyWithdrawn, NotFound, PreconditionRequired, PreconditionFailed, NotWithdrawable }
 public sealed record WithdrawResult(WithdrawOutcome Outcome, JobApplication? Application);
 
 /// <summary>
@@ -93,8 +93,10 @@ public sealed class ApplicationService(ApplicationDbContext db, CandidateApplica
             details ? await db.LanguageProficiencies.AsNoTracking().Where(x => x.CandidateProfileId == profile.Id).OrderBy(x => x.Language).ToListAsync(ct) : [],
             details ? await db.ProfessionalLinks.AsNoTracking().Where(x => x.CandidateProfileId == profile.Id).OrderBy(x => x.Type).ToListAsync(ct) : []);
 
+        var entryStage = await queries.GetEntryStageIdAsync(job.Id, ct);
+        if (entryStage is null) return new(ApplyOutcome.JobNotOpen, null);   // a job without a pipeline cannot take applications
         var application = new JobApplication(job.Id, job.OrganizationId, userId, job.Title, job.OrganizationName, cover, snapshot, details,
-            input.ShareContactInfo, resume, key, key is null ? null : bodyHash, null, now);
+            input.ShareContactInfo, resume, key, key is null ? null : bodyHash, null, entryStage.Value, now);
         tenant.OrganizationId = job.OrganizationId;   // server-resolved from the job, only now that the tenant-scoped rows are written
         db.Applications.Add(application);
         db.ApplicationEvents.Add(application.NewAppliedEvent());
@@ -123,7 +125,9 @@ public sealed class ApplicationService(ApplicationDbContext db, CandidateApplica
         if (application is null) return new(WithdrawOutcome.NotFound, null);                       // 1. ownership
         if (ifMatch is null) return new(WithdrawOutcome.PreconditionRequired, null);                 // 2. precondition
         if (application.RowVersion != ifMatch) return new(WithdrawOutcome.PreconditionFailed, null);
-        var withdrawn = application.Withdraw(reason, now);                                           // 3. state
+        ApplicationEvent? withdrawn;
+        try { withdrawn = application.Withdraw(reason, now); }                                       // 3. state
+        catch (ApplicationStateException) { return new(WithdrawOutcome.NotWithdrawable, null); }
         if (withdrawn is null) return new(WithdrawOutcome.AlreadyWithdrawn, application);
         tenant.OrganizationId = application.OrganizationId;
         db.ApplicationEvents.Add(withdrawn);

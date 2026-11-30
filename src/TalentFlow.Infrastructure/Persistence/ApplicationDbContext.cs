@@ -5,6 +5,7 @@ using TalentFlow.Domain;
 using TalentFlow.Domain.Candidates;
 using TalentFlow.Domain.Jobs;
 using TalentFlow.Domain.Applications;
+using TalentFlow.Domain.Pipeline;
 using TalentFlow.Infrastructure.Identity;
 
 namespace TalentFlow.Infrastructure.Persistence;
@@ -32,6 +33,10 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     public DbSet<JobFavorite> JobFavorites => Set<JobFavorite>();
     public DbSet<JobApplication> Applications => Set<JobApplication>();
     public DbSet<ApplicationEvent> ApplicationEvents => Set<ApplicationEvent>();
+    public DbSet<JobStage> JobStages => Set<JobStage>();
+    public DbSet<ApplicationMovement> ApplicationMovements => Set<ApplicationMovement>();
+    public DbSet<Evaluation> Evaluations => Set<Evaluation>();
+    public DbSet<ApplicationNote> ApplicationNotes => Set<ApplicationNote>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -249,6 +254,9 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.Property(x => x.IdempotencyKey).HasMaxLength(JobApplication.MaxIdempotencyKeyLength);
             e.Property(x => x.IdempotencyBodyHash).HasMaxLength(64);
             e.Property(x => x.RowVersion).IsRowVersion();
+            e.Ignore(x => x.ExternalStatus);
+            e.HasOne<JobStage>().WithMany().HasForeignKey(x => x.CurrentStageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.JobId, x.CurrentStageId });
             e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CandidateUserId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<ResumeFile>().WithMany().HasForeignKey(x => x.ResumeFileId).OnDelete(DeleteBehavior.Restrict);
@@ -263,8 +271,64 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasKey(x => x.Id);
             e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);
             e.HasOne<JobApplication>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<JobStage>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.ApplicationId, x.At });
             e.HasIndex(x => x.OrganizationId);
+        });
+
+
+        // M5 pipeline: all tenant scoped. History rows (movements, events) are append-only; stages are never cascaded away.
+        builder.Entity<JobStage>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Name).HasMaxLength(JobStage.MaxName).IsRequired();
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+            e.Ignore(x => x.IsFixed);
+            e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.JobId, x.Order }).IsUnique();
+            e.HasIndex(x => x.JobId).IsUnique().HasFilter("\"Kind\" = 'Application'").HasDatabaseName("IX_JobStages_OneApplication");
+            e.HasIndex(x => x.JobId).IsUnique().HasFilter("\"Kind\" = 'Offer'").HasDatabaseName("IX_JobStages_OneOffer");
+            e.HasIndex(x => x.JobId).IsUnique().HasFilter("\"Kind\" = 'Hired'").HasDatabaseName("IX_JobStages_OneHired");
+        });
+        builder.Entity<ApplicationMovement>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.FromStatus).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.ToStatus).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.ReasonCode).HasConversion<string>().HasMaxLength(40);
+            e.Property(x => x.Note).HasMaxLength(ApplicationMovement.MaxNote);
+            e.HasOne<JobApplication>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<JobStage>().WithMany().HasForeignKey(x => x.FromStageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<JobStage>().WithMany().HasForeignKey(x => x.ToStageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.ApplicationId, x.At });
+            e.HasIndex(x => x.ToStageId);
+        });
+        builder.Entity<Evaluation>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Recommendation).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.CriteriaScoresJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.Comment).HasMaxLength(Evaluation.MaxComment);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<JobApplication>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<JobStage>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.EvaluatorUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.ApplicationId, x.StageId, x.EvaluatorUserId }).IsUnique();
+        });
+        builder.Entity<ApplicationNote>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Text).HasMaxLength(ApplicationNote.MaxText).IsRequired();
+            e.Property(x => x.Visibility).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<JobApplication>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.AuthorUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.ApplicationId, x.CreatedAt });
         });
 
         foreach (var entityType in builder.Model.GetEntityTypes().Where(t => typeof(ITenantEntity).IsAssignableFrom(t.ClrType)))
@@ -298,8 +362,9 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     {
         ChangeTracker.DetectChanges();
         // The application history is append-only.
-        if (ChangeTracker.Entries<ApplicationEvent>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
-            throw new InvalidOperationException("Application events are immutable.");
+        if (ChangeTracker.Entries<ApplicationEvent>().Any(e => e.State is EntityState.Modified or EntityState.Deleted)
+            || ChangeTracker.Entries<ApplicationMovement>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Application history is immutable.");
         foreach (var entry in ChangeTracker.Entries().Where(e => e.Entity is ITenantEntity))
         {
             var entity = (ITenantEntity)entry.Entity;

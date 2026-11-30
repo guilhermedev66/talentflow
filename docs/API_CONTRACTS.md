@@ -228,3 +228,78 @@ Policy `OrganizationRouteMember`; `X-Organization-Id` must equal the route organ
 
 Selected by endpoint policy metadata, never by path; `429` is `application/problem+json` with `Retry-After`. In-process and single-instance, like M1-M3.
 
+## M5 API contracts: recruitment pipeline
+
+Base: `/api/organizations/{orgId}/jobs/{jobId}/...` (recruiter routes) with `X-Organization-Id` equal to the route organization and policy `OrganizationRouteMember` (`OrganizationRouteAdmin` where noted). The job is resolved through the tenant and every child by `(child.Id == id && child.ApplicationId == application.Id && application.JobId == jobId)`. Every response is `Cache-Control: no-store`. Another organization, another job, a stage of another job, a Recruiter calling an Admin-only route, an inactive organization or a removed membership all return the same `404` Problem Details.
+
+**Order of answers (all mutations on an application):** `404` (hierarchy, membership, role) → `428` (no `If-Match`) / `412` (stale or malformed `If-Match`) → state (`409`). The `If-Match` is the application's `ETag` (xmin); the job's `ETag` is used for stage configuration.
+
+### State machine (single source: Domain)
+
+| Action | Who | Rule | Errors |
+|---|---|---|---|
+| `POST .../applications/{id}/move` `{ targetStageId, reasonCode?, note? }` | Recruiter, OrganizationAdmin | Only an `Active` application. Forward by one stage: no reason needed. Skipping stages: `reasonCode: FastTrack`. Going back: exactly one stage and `reasonCode: Correction`. Same stage: `200`, idempotent, nothing recorded. The destination stage must belong to the same job. | `409` going back more than one stage, destination of kind `Hired` (use `hire`), application not `Active`; `400` missing/invalid reason; `404` stage of another job or organization |
+| `POST .../applications/{id}/reject` `{ reasonCode, note? }` | Recruiter, OrganizationAdmin | `Active` → `Rejected` from any stage. `reasonCode` is required and from the closed list `RequirementsNotMet`, `PositionFilled`, `CandidateDeclined`, `OtherJobRelated`. | `400` missing/invalid reason; `409` not `Active` |
+| `POST .../applications/{id}/hire` | OrganizationAdmin only (Recruiter → `404`) | Only an `Active` application whose current stage is of kind `Offer`; it moves to the `Hired` stage and becomes `Hired` (terminal). | `409` not `Active` or not at `Offer` |
+| `POST .../applications/{id}/reopen` `{ reasonCode, note? }` | OrganizationAdmin only | Only a `Rejected` application, back to the stage it was in. `reasonCode`: `Reconsidered` or `ErrorCorrection`. At most 2 reopens per application. Never on an `Archived` job. | `409` not `Rejected`, limit reached; `400` invalid reason |
+
+- `Withdrawn` is terminal and cannot be moved, rejected, hired or reopened by the organization (`409`).
+- Any action on a job in `Archived` status → `409` with `code: job_archived`. Moves, rejections, hirings and reopenings are allowed while the job is `Published`, `Paused` or `Closed`.
+- Success returns the updated application summary with the new `ETag`. Every transition writes, in the same transaction, one internal `ApplicationMovement` (reason, note, actor) and one candidate-safe `ApplicationEvent` (`StageChanged`, `Rejected`, `Hired`, `Reopened`) with no note or reason.
+- **Candidate withdrawal (changed from M4):** `POST /api/candidates/me/applications/{id}/withdraw` only works for `Active` applications: an already `Withdrawn` one returns `200` without a new event; a `Rejected` or `Hired` one returns `409` with `code: not_withdrawable`.
+- **Visibility to the organization (`RevealTo`):** `Active` and `Hired` applications show **Details** and **contact** if the candidate consented and the profile is currently `VisibleToApplied`; `Rejected` and `Withdrawn` hide both. Core and status always remain.
+
+### Stages: `.../jobs/{jobId}/stages`
+
+Every job is created with the default 7 stages (Application, Resume Screening, Assessment, HR Interview, Technical Interview, Offer, Hired) in the same transaction, and a migration backfill gave the same template to jobs that already existed (their applications start at the Application stage).
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET .../stages` | `200` ordered list | `{ id, name, order, kind, visibleToCandidate }` plus the application count per stage. |
+| `POST .../stages` | `201` stage | `{ name, kind (Custom, ResumeScreening, Assessment or Interview), visibleToCandidate, position }` (1-based, between the Application stage and the Hired stage; the new stage is inserted before the stage currently at that position). Only with the job `Draft` or `Paused`; requires the job `If-Match`. Inserting keeps the relative order of the existing stages. |
+| `PUT .../stages/{stageId}` | `200` stage | Rename and `visibleToCandidate`; the kind never changes. Same conditions. |
+| `DELETE .../stages/{stageId}` | `204` | Only a custom/intermediate stage with no candidates. `409` + `code: stage_in_use` if any application's current stage OR any movement references it; `409` for the fixed kinds (Application, Offer, Hired). |
+| `PUT .../stages/order` | `200` ordered list | `{ stageIds: [...] }`. Only while the job has **zero** applications (`409` otherwise). Updated in two phases inside one transaction because of the unique `(JobId, Order)` index. |
+
+Invariants (checked on every change, `400` on violation): 3 to 12 stages; exactly one `Application`, one `Offer` and one `Hired`; the first is `Application`, the last is `Hired`, `Offer` comes before `Hired`; contiguous order; names ≤ 60 characters, unique per job (case-insensitive). Configuration requires the job `FOR UPDATE` lock and `If-Match` of the job (`428`/`412`); allowed only in `Draft` or `Paused` (`409` otherwise).
+
+### Kanban: `GET .../pipeline`
+
+`200 { stages: [ { id, name, order, kind, count, cards: [ ... ], hasMore } ] }`. Query: `status`, `from`, `to` (application date, allow-listed), `page`, `pageSize` ≤ 50 per stage with `page × pageSize ≤ 1000`; counts are capped at 1000. Cards carry only Core data (name, headline, city/state/country), `applicationId`, `status`, `appliedAt` and `stageEnteredAt`; never `CandidateUserId`, e-mail or phone without consent (`RevealTo` applies). The only orderings are `appliedAt` and `stageEnteredAt`; there is no ranking, score or automatic ordering. The request runs a constant number of aggregated queries (no N+1).
+
+### Evaluations: `.../applications/{id}/evaluations`
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET .../evaluations` | `200` list | **Anti-anchoring:** a Recruiter sees other evaluators' evaluations of a stage only after submitting their own for that stage; an OrganizationAdmin sees all. Recommendation counts follow the same rule and are never an aggregate score. Evaluators are shown as `displayName` only to members of the same organization. |
+| `POST .../evaluations` | `201` + `ETag` | `{ stageId, recommendation (StrongNo, No, Yes, StrongYes), criteriaScores? [{ criterion ≤ 60, score 1-5 }] (≤ 10, unique), comment? ≤ 2000 }`. One per `(application, stage, evaluator)`: a concurrent duplicate gives `409`, never `500`. |
+| `PUT .../evaluations/{evaluationId}` | `200` + `ETag` | Only the evaluator, with `If-Match` (`428`/`412`). |
+
+There is no `DELETE`. Create and edit only for an `Active` application on a job that is not `Archived` (`409` for `Withdrawn`, `Rejected`, `Hired`: read-only). A user who is also a candidate of the same job cannot evaluate it (`409`). Never visible to the candidate.
+
+### Notes: `.../applications/{id}/notes`
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET .../notes` | `200` list | `Team` notes for any member of the organization; `Author` notes only for their author (omitted for everyone else, including the OrganizationAdmin). |
+| `POST .../notes` | `201` + `ETag` | `{ text ≤ 2000, visibility: Author or Team }`. |
+| `PUT .../notes/{noteId}` | `200` + `ETag` | Only the author, with `If-Match`. `Author` → `Team` is allowed; `Team` → `Author` is not (`409`). |
+| `DELETE .../notes/{noteId}` | `204` | Only the author, with `If-Match`. An `Author` note of someone else is `404` by id. |
+
+Allowed for `Active`, `Rejected` and `Hired` applications; `409` for `Withdrawn` or an `Archived` job. A user who is also a candidate of the same job gets `409`. Never visible to the candidate.
+
+### Candidate view (existing routes)
+
+`GET /api/candidates/me/applications` and `GET .../{id}` are projections: `status` is one of `Active`, `Withdrawn`, `Hired`, `Closed` (a rejection is shown as `Closed`, without a reason); `currentStage` is the current stage name if it is visible to the candidate, otherwise the most recent visible stage the application has been in (or `null`); the timeline contains `Applied`, `Withdrawn`, `Hired`, `Closed` and `StageChanged` only for visible destination stages. Never returned: `ReasonCode`, notes, evaluations, `ByUserId`, actor names, hidden stage names.
+
+### M5 rate limits
+
+| Policy | Applies to | Per user | Per IP |
+|---|---|---|---|
+| `pipeline-stage-config` | stage create, rename, delete, reorder | 30/minute | 90/minute |
+| `pipeline-move` | move, reject, hire, reopen | 120/minute | 360/minute |
+| `pipeline-feedback` | evaluations and notes (writes) | 60/minute | 180/minute |
+| `pipeline-read` | stages, pipeline, evaluations and notes (reads) | 120/minute | 360/minute |
+
+Selected by endpoint policy metadata, never by path (no bypass with a trailing slash, casing, `;` or `%2F`); `429` is `application/problem+json` with `Retry-After`. In-process and single-instance, like M1-M4.
+

@@ -11,6 +11,7 @@ using TalentFlow.Application.Candidates;
 using TalentFlow.Domain;
 using TalentFlow.Domain.Applications;
 using TalentFlow.Domain.Candidates;
+using TalentFlow.Domain.Pipeline;
 using TalentFlow.Infrastructure.Persistence;
 
 namespace TalentFlow.Api.Controllers;
@@ -30,13 +31,18 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
     private const int MaxPageSize = 50, MaxDepth = 1000;
 
     public sealed record ApplicationListItem(Guid Id, string Status, DateTimeOffset AppliedAt, DateTimeOffset? WithdrawnAt, string? FullName,
-        string? Headline, bool ShareProfileDetails);
+        string? Headline, bool ShareProfileDetails, Guid StageId, string? StageName, int? StageOrder);
+    public sealed record StageInfo(Guid Id, string Name, int Order, string Kind);
+    public sealed record ActorInfo(string DisplayName);
+    public sealed record MovementInfo(DateTimeOffset At, string? FromStageName, string? ToStageName, string FromStatus, string ToStatus,
+        string? ReasonCode, string? Note, ActorInfo? Actor);
     public sealed record ApplicationListResponse(IReadOnlyList<ApplicationListItem> Items, int Page, int PageSize, bool HasMore);
     public sealed record ResumeInfo(string ContentType, long SizeBytes, string Sha256, bool Downloadable);
     public sealed record ConsentInfo(bool ShareContactInfo, bool ShareProfileDetails, DateTimeOffset ConsentAt);
     public sealed record EventInfo(string Type, DateTimeOffset At);
     public sealed record ApplicationDetailResponse(Guid Id, string Status, DateTimeOffset AppliedAt, DateTimeOffset? WithdrawnAt, string JobTitle,
-        string? CoverLetter, JsonElement Core, JsonElement? Details, JsonElement? Contact, ResumeInfo Resume, IReadOnlyList<EventInfo> Events, ConsentInfo Consent);
+        string? CoverLetter, JsonElement Core, JsonElement? Details, JsonElement? Contact, ResumeInfo Resume, IReadOnlyList<EventInfo> Events, ConsentInfo Consent,
+        StageInfo? CurrentStage, DateTimeOffset StageEnteredAt, int ReopenCount, IReadOnlyList<MovementInfo> Movements);
 
     [HttpGet, EnableRateLimiting("application-read-recruiter")]
     public async Task<IActionResult> List(Guid jobId, [FromQuery] string? status, [FromQuery] DateTimeOffset? from, [FromQuery] DateTimeOffset? to,
@@ -62,18 +68,21 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
         if (to is { } t) query = query.Where(a => a.AppliedAt <= t);
         var rows = await query.OrderByDescending(a => a.AppliedAt).ThenBy(a => a.Id)
             .Skip((page - 1) * pageSize).Take(pageSize + 1)
-            .Select(a => new { a.Id, a.Status, a.AppliedAt, a.WithdrawnAt, a.CoreSnapshot, a.ShareProfileDetails }).ToListAsync(ct);
+            .Select(a => new { a.Id, a.Status, a.AppliedAt, a.WithdrawnAt, a.CoreSnapshot, a.ShareProfileDetails, a.CurrentStageId }).ToListAsync(ct);
+        var stages = await StagesOfJobAsync(jobId, ct);   // one query for the (at most 12) stages, no per-row lookups
 
         var items = rows.Take(pageSize).Select(a =>
         {
             var (fullName, headline) = CoreSummary(a.CoreSnapshot);
-            return new ApplicationListItem(a.Id, a.Status.ToString(), a.AppliedAt, a.WithdrawnAt, fullName, headline, a.ShareProfileDetails);
+            stages.TryGetValue(a.CurrentStageId, out var stage);
+            return new ApplicationListItem(a.Id, a.Status.ToString(), a.AppliedAt, a.WithdrawnAt, fullName, headline, a.ShareProfileDetails,
+                a.CurrentStageId, stage?.Name, stage?.Order);
         }).ToList();
         return Ok(new ApplicationListResponse(items, page, pageSize, rows.Count > pageSize));
     }
 
     [HttpGet("{id:guid}"), EnableRateLimiting("application-read-recruiter")]
-    public async Task<IActionResult> Get(Guid jobId, Guid id, CancellationToken ct)
+    public async Task<IActionResult> Get(Guid orgId, Guid jobId, Guid id, CancellationToken ct)
     {
         if (!await JobExistsAsync(jobId, ct)) return Missing();
         var found = await queries.GetRecruiterResumeAsync(jobId, id, ct);
@@ -87,13 +96,28 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
         var events = await db.ApplicationEvents.AsNoTracking().Where(e => e.ApplicationId == app.Id).OrderBy(e => e.At)
             .Select(e => new EventInfo(e.Type.ToString(), e.At)).ToListAsync(ct);
         var downloadable = found.Resume.IsDownloadableByRecruiter(AllowSkipped) && app.IsRetained(time.GetUtcNow());
+        var stages = await StagesOfJobAsync(jobId, ct);
+        stages.TryGetValue(app.CurrentStageId, out var currentStage);
+        var movementRows = await db.ApplicationMovements.AsNoTracking().Where(m => m.ApplicationId == app.Id).OrderBy(m => m.At).ThenBy(m => m.Id).ToListAsync(ct);
+        // The actor's display name is shown only for ACTIVE members of the SAME organization; user ids are never returned.
+        var actorIds = movementRows.Select(m => m.ByUserId).Distinct().ToList();
+        var actorNames = await (from m in db.Memberships.AsNoTracking()
+                                join u in db.Users.AsNoTracking() on m.UserId equals u.Id
+                                where m.OrganizationId == orgId && m.RemovedAt == null && actorIds.Contains(m.UserId)
+                                select new { u.Id, u.DisplayName }).Distinct().ToDictionaryAsync(x => x.Id, x => x.DisplayName, ct);
+        string? StageName(Guid? stageId) => stageId is { } sid && stages.TryGetValue(sid, out var st) ? st.Name : null;
+        var movements = movementRows.Select(m => new MovementInfo(m.At, StageName(m.FromStageId), StageName(m.ToStageId), m.FromStatus.ToString(),
+            m.ToStatus.ToString(), m.ReasonCode?.ToString(), m.Note, actorNames.TryGetValue(m.ByUserId, out var name) ? new ActorInfo(name) : null)).ToList();
 
+        Response.Headers.ETag = JobApiSupport.ETag(app.RowVersion);   // the If-Match value for move/reject/hire/reopen
         return Ok(new ApplicationDetailResponse(app.Id, app.Status.ToString(), app.AppliedAt, app.WithdrawnAt, app.JobTitleSnapshot, app.CoverLetter,
             Parse(app.CoreSnapshot),
             reveal.Details ? Parse(app.DetailsSnapshot!) : null,
             reveal.Contact ? Parse(app.ContactSnapshot!) : null,
             new ResumeInfo(app.ResumeContentType, app.ResumeSizeBytes, app.ResumeSha256, downloadable), events,
-            new ConsentInfo(app.ShareContactInfo, app.ShareProfileDetails, app.ConsentAt)));
+            new ConsentInfo(app.ShareContactInfo, app.ShareProfileDetails, app.ConsentAt),
+            currentStage is null ? null : new StageInfo(currentStage.Id, currentStage.Name, currentStage.Order, currentStage.Kind.ToString()),
+            app.StageEnteredAt, app.ReopenCount, movements));
     }
 
     [HttpGet("{id:guid}/resume"), EnableRateLimiting("application-resume-download")]
@@ -148,6 +172,9 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
         Response.Headers.ContentDisposition = disposition.ToString();
         return File(bytes, resume.ContentType);
     }
+
+    private async Task<Dictionary<Guid, JobStage>> StagesOfJobAsync(Guid jobId, CancellationToken ct) =>
+        await db.JobStages.AsNoTracking().Where(s => s.JobId == jobId).ToDictionaryAsync(s => s.Id, ct);
 
     private bool AllowSkipped => !environment.IsProduction() && scanner.Mode == ScannerMode.Skipped;
 

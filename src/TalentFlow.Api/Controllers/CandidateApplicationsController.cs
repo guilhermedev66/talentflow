@@ -14,19 +14,23 @@ internal static class ApplicationDtos
 {
     public sealed record ConsentDto(bool ShareContactInfo, bool ShareProfileDetails, DateTimeOffset ConsentAt, string Version);
     public sealed record ApplicationSummaryDto(Guid Id, Guid JobId, string JobTitle, string OrganizationName, string Status,
-        DateTimeOffset AppliedAt, DateTimeOffset? WithdrawnAt);
+        DateTimeOffset AppliedAt, DateTimeOffset? WithdrawnAt, string? CurrentStage = null);
     public sealed record ApplicationCreatedDto(Guid Id, Guid JobId, string JobTitle, string OrganizationName, string Status,
         DateTimeOffset AppliedAt, ConsentDto Consent);
     public sealed record ResumeRefDto(string ContentType, long SizeBytes);
     public sealed record SnapshotDto(JsonElement? Core, JsonElement? Details, JsonElement? Contact);
-    public sealed record EventDto(string Type, DateTimeOffset At);
-    public sealed record ApplicationDetailDto(Guid Id, Guid JobId, string JobTitle, string OrganizationName, string Status,
+    public sealed record TimelineDto(string Type, DateTimeOffset At, string? StageName);
+    public sealed record ApplicationDetailDto(Guid Id, Guid JobId, string JobTitle, string OrganizationName, string Status, string? CurrentStage,
         DateTimeOffset AppliedAt, DateTimeOffset? WithdrawnAt, string? WithdrawReason, string? CoverLetter, ConsentDto Consent,
-        ResumeRefDto Resume, SnapshotDto Snapshot, IReadOnlyList<EventDto> Events);
+        ResumeRefDto Resume, SnapshotDto Snapshot, IReadOnlyList<TimelineDto> Timeline);
     public sealed record ApplicationPageDto(IReadOnlyList<ApplicationSummaryDto> Items, int Page, int PageSize, bool HasMore);
 
+    /// <summary>Summary of an entity the caller just changed or created; the status is the EXTERNAL one (Rejected is shown as Closed).</summary>
     public static ApplicationSummaryDto Summary(JobApplication a) =>
-        new(a.Id, a.JobId, a.JobTitleSnapshot, a.OrganizationNameSnapshot, a.Status.ToString(), a.AppliedAt, a.WithdrawnAt);
+        new(a.Id, a.JobId, a.JobTitleSnapshot, a.OrganizationNameSnapshot, a.ExternalStatus, a.AppliedAt, a.WithdrawnAt);
+
+    public static ApplicationSummaryDto Summary(CandidateApplicationSummary a) =>
+        new(a.Id, a.JobId, a.JobTitle, a.OrganizationName, a.Status, a.AppliedAt, a.WithdrawnAt, a.CurrentStage);
 
     public static ConsentDto Consent(JobApplication a) => new(a.ShareContactInfo, a.ShareProfileDetails, a.ConsentAt, a.ConsentVersion);
 
@@ -67,7 +71,7 @@ public sealed class JobApplyController(Infrastructure.Persistence.ApplicationDbC
                 var app = result.Application!;
                 Response.Headers.ETag = JobApiSupport.ETag(app.RowVersion);
                 var dto = new ApplicationDtos.ApplicationCreatedDto(app.Id, app.JobId, app.JobTitleSnapshot, app.OrganizationNameSnapshot,
-                    app.Status.ToString(), app.AppliedAt, ApplicationDtos.Consent(app));
+                    app.ExternalStatus, app.AppliedAt, ApplicationDtos.Consent(app));
                 return result.Outcome == ApplyOutcome.Created
                     ? Created($"/api/candidates/me/applications/{app.Id}", dto)
                     : Ok(dto);
@@ -101,6 +105,8 @@ public sealed class CandidateApplicationsController(Infrastructure.Persistence.A
 {
     private const int MaxPageSize = 50, MaxDepth = 1000;
 
+    private enum ExternalStatusFilter { Active = 1, Withdrawn = 2, Hired = 3, Closed = 4 }
+
     public sealed record WithdrawRequest(string? Reason);
 
     [HttpGet, EnableRateLimiting("application-read-candidate")]
@@ -112,26 +118,35 @@ public sealed class CandidateApplicationsController(Infrastructure.Persistence.A
             if (page < 1) throw new JobValidationException("page", "page must be at least 1.");
             if (pageSize is < 1 or > MaxPageSize) throw new JobValidationException("pageSize", $"pageSize must be between 1 and {MaxPageSize}.");
             if ((long)page * pageSize > MaxDepth) throw new JobValidationException("page", "Requested page is too deep.");
-            filter = JobApiSupport.ParseOptionalEnum<ApplicationStatus>(status, "status");
+            // External names: Active, Withdrawn, Hired, Closed (Closed is the candidate-facing name of a rejection).
+            filter = JobApiSupport.ParseOptionalEnum<ExternalStatusFilter>(status, "status") switch
+            {
+                null => null,
+                ExternalStatusFilter.Active => ApplicationStatus.Active,
+                ExternalStatusFilter.Withdrawn => ApplicationStatus.Withdrawn,
+                ExternalStatusFilter.Hired => ApplicationStatus.Hired,
+                _ => ApplicationStatus.Rejected
+            };
         }
         catch (JobValidationException e) { return ValidationProblem(JobApiSupport.Problem(e)); }
 
-        var result = await queries.ListOwnAsync(UserId(), filter, page, pageSize, ct);
-        return Ok(new ApplicationDtos.ApplicationPageDto(result.Items.Select(ApplicationDtos.Summary).ToList(), result.Page, result.PageSize, result.HasMore));
+        var result = await queries.ListOwnViewAsync(UserId(), filter, page, pageSize, ct);
+        return Ok(new ApplicationDtos.ApplicationPageDto(result.Items.Select(i => ApplicationDtos.Summary(i)).ToList(), result.Page, result.PageSize, result.HasMore));
     }
 
     [HttpGet("{id:guid}"), EnableRateLimiting("application-read-candidate")]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct)
     {
-        var found = await queries.GetOwnAsync(UserId(), id, ct);
-        if (found is null) return Missing();
-        var (a, events) = found.Value;
+        var a = await queries.GetOwnViewAsync(UserId(), id, ct);
+        if (a is null) return Missing();
         Response.Headers.ETag = JobApiSupport.ETag(a.RowVersion);
-        return Ok(new ApplicationDtos.ApplicationDetailDto(a.Id, a.JobId, a.JobTitleSnapshot, a.OrganizationNameSnapshot, a.Status.ToString(),
-            a.AppliedAt, a.WithdrawnAt, a.WithdrawReason, a.CoverLetter, ApplicationDtos.Consent(a),
+        var summary = a.Summary;
+        return Ok(new ApplicationDtos.ApplicationDetailDto(summary.Id, summary.JobId, summary.JobTitle, summary.OrganizationName, summary.Status,
+            summary.CurrentStage, summary.AppliedAt, summary.WithdrawnAt, a.WithdrawReason, a.CoverLetter,
+            new ApplicationDtos.ConsentDto(a.ShareContactInfo, a.ShareProfileDetails, a.ConsentAt, a.ConsentVersion),
             new ApplicationDtos.ResumeRefDto(a.ResumeContentType, a.ResumeSizeBytes),
             new ApplicationDtos.SnapshotDto(ApplicationDtos.Parse(a.CoreSnapshot), ApplicationDtos.Parse(a.DetailsSnapshot), ApplicationDtos.Parse(a.ContactSnapshot)),
-            events.Select(e => new ApplicationDtos.EventDto(e.Type.ToString(), e.At)).ToList()));
+            a.Timeline.Select(t => new ApplicationDtos.TimelineDto(t.Type, t.At, t.StageName)).ToList()));
     }
 
     [HttpPost("{id:guid}/withdraw"), EnableRateLimiting("application-withdraw")]
@@ -158,6 +173,13 @@ public sealed class CandidateApplicationsController(Infrastructure.Persistence.A
             case WithdrawOutcome.NotFound: return Missing();
             case WithdrawOutcome.PreconditionRequired:
                 return Problem(statusCode: StatusCodes.Status428PreconditionRequired, title: "If-Match header is required.");
+            case WithdrawOutcome.NotWithdrawable:
+            {
+                // Rejected or Hired: terminal states owned by the organization; the candidate can no longer withdraw.
+                var problem = ProblemDetailsFactory.CreateProblemDetails(HttpContext, StatusCodes.Status409Conflict, "This application can no longer be withdrawn.");
+                problem.Extensions["code"] = "not_withdrawable";
+                return new ObjectResult(problem) { StatusCode = StatusCodes.Status409Conflict, ContentTypes = { "application/problem+json" } };
+            }
             default:
                 return Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "The application was modified; reload and retry.");
         }

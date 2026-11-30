@@ -25,8 +25,9 @@ internal static class ApplicationTestData
         ApplicationSnapshotBuilder.Build(Profile(), cover, Email, details, contact, [], [], [], [], [], []);
 
     public static JobApplication MakeApplication(bool shareDetails = true, bool shareContact = true, string? key = null, string? bodyHash = null,
-        ResumeFile? resume = null, DateTimeOffset? retainUntil = null, string? cover = "Hello", Guid? orgId = null) =>
+        ResumeFile? resume = null, DateTimeOffset? retainUntil = null, string? cover = "Hello", Guid? orgId = null, Guid? currentStageId = null) =>
         new(Guid.NewGuid(), orgId ?? Guid.NewGuid(), UserId, "Backend Engineer", "Acme", cover,
             Snapshot(shareDetails, shareContact, cover), shareDetails, shareContact, resume ?? Resume(), key, bodyHash,
-            retainUntil ?? Now.AddMonths(12), Now);
+            // M5 adjustment: the constructor now requires the initial stage id (set on the server from the job's Application stage).
+            retainUntil ?? Now.AddMonths(12), currentStageId ?? Guid.NewGuid(), Now);
 }

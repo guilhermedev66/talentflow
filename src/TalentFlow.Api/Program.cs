@@ -120,6 +120,8 @@ builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationM
 builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.PublicJobQueries>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.CandidateApplicationQueries>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.ApplicationService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.PipelineService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.JobStageService>();
 builder.Services.AddMalwareScanning(builder.Configuration, builder.Environment);
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
@@ -171,7 +173,12 @@ builder.Services.AddRateLimiter(options =>
     var appCandidateReadIp = AddUserOrIpPolicy(options, "application-read-candidate", 120, 360, TimeSpan.FromMinutes(1));
     var appRecruiterReadIp = AddUserOrIpPolicy(options, "application-read-recruiter", 120, 360, TimeSpan.FromMinutes(1));
     var appResumeDownloadIp = AddUserOrIpPolicy(options, "application-resume-download", 60, 180, TimeSpan.FromHours(1));
-    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
+    // M5 policies (per user + chained per-IP ceiling, selected by endpoint metadata).
+    var pipelineStageConfigIp = AddUserOrIpPolicy(options, "pipeline-stage-config", 30, 90, TimeSpan.FromMinutes(1));
+    var pipelineMoveIp = AddUserOrIpPolicy(options, "pipeline-move", 120, 360, TimeSpan.FromMinutes(1));
+    var pipelineFeedbackIp = AddUserOrIpPolicy(options, "pipeline-feedback", 60, 180, TimeSpan.FromMinutes(1));
+    var pipelineReadIp = AddUserOrIpPolicy(options, "pipeline-read", 120, 360, TimeSpan.FromMinutes(1));
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(pipelineStageConfigIp, pipelineMoveIp, pipelineFeedbackIp, pipelineReadIp, appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
         jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
         candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));

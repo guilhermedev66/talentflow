@@ -462,12 +462,26 @@ public sealed class ApplicationApplyIdempotencyAndConcurrencyTests(PostgresFixtu
                     await jCmd.ExecuteNonQueryAsync();
                 }
 
+                // M5: every application now starts at its job's Application stage (NOT NULL FK), so the seeded job needs one.
+                var sid = Guid.NewGuid();
+                await using (var sCmd = new NpgsqlCommand(
+                    """
+                    INSERT INTO "JobStages" ("Id","JobId","OrganizationId","Name","Order","Kind","VisibleToCandidate")
+                    VALUES (@sid,@jid,@org,'Application',1,'Application',TRUE)
+                    """, conn, tx))
+                {
+                    sCmd.Parameters.AddWithValue("sid", sid);
+                    sCmd.Parameters.AddWithValue("jid", jid);
+                    sCmd.Parameters.AddWithValue("org", org.Id);
+                    await sCmd.ExecuteNonQueryAsync();
+                }
+
                 await using (var aCmd = new NpgsqlCommand(
                     """
                     INSERT INTO "Applications"
-                        ("Id","JobId","OrganizationId","CandidateUserId","Status","AppliedAt","JobTitleSnapshot","OrganizationNameSnapshot","CoreSnapshot","ShareProfileDetails","ShareContactInfo","ConsentAt","ConsentVersion","ResumeFileId","ResumeSha256","ResumeContentType","ResumeSizeBytes","RetainUntil")
+                        ("Id","JobId","OrganizationId","CandidateUserId","Status","AppliedAt","JobTitleSnapshot","OrganizationNameSnapshot","CoreSnapshot","ShareProfileDetails","ShareContactInfo","ConsentAt","ConsentVersion","ResumeFileId","ResumeSha256","ResumeContentType","ResumeSizeBytes","RetainUntil","CurrentStageId","StageEnteredAt")
                     VALUES
-                        (@id,@jid,@org,@uid,'Active',now() - interval '5 minutes','DailySeed','Org','{"fullName":"Ada"}'::jsonb,FALSE,FALSE,now(),'m4-consent-v1',@rid,repeat('A',64),'application/pdf',100,now() + interval '12 months')
+                        (@id,@jid,@org,@uid,'Active',now() - interval '5 minutes','DailySeed','Org','{"fullName":"Ada"}'::jsonb,FALSE,FALSE,now(),'m4-consent-v1',@rid,repeat('A',64),'application/pdf',100,now() + interval '12 months',@sid,now() - interval '5 minutes')
                     """, conn, tx))
                 {
                     aCmd.Parameters.AddWithValue("id", Guid.NewGuid());
@@ -475,6 +489,7 @@ public sealed class ApplicationApplyIdempotencyAndConcurrencyTests(PostgresFixtu
                     aCmd.Parameters.AddWithValue("org", org.Id);
                     aCmd.Parameters.AddWithValue("uid", cand.Session.UserId);
                     aCmd.Parameters.AddWithValue("rid", cand.ResumeId!.Value);
+                    aCmd.Parameters.AddWithValue("sid", sid);
                     await aCmd.ExecuteNonQueryAsync();
                 }
             }
@@ -520,12 +535,26 @@ public sealed class ApplicationApplyIdempotencyAndConcurrencyTests(PostgresFixtu
                     await jCmd.ExecuteNonQueryAsync();
                 }
 
+                // M5: every application now starts at its job's Application stage (NOT NULL FK), so the seeded job needs one.
+                var sid = Guid.NewGuid();
+                await using (var sCmd = new NpgsqlCommand(
+                    """
+                    INSERT INTO "JobStages" ("Id","JobId","OrganizationId","Name","Order","Kind","VisibleToCandidate")
+                    VALUES (@sid,@jid,@org,'Application',1,'Application',TRUE)
+                    """, conn, tx))
+                {
+                    sCmd.Parameters.AddWithValue("sid", sid);
+                    sCmd.Parameters.AddWithValue("jid", jid);
+                    sCmd.Parameters.AddWithValue("org", org.Id);
+                    await sCmd.ExecuteNonQueryAsync();
+                }
+
                 await using (var aCmd = new NpgsqlCommand(
                     """
                     INSERT INTO "Applications"
-                        ("Id","JobId","OrganizationId","CandidateUserId","Status","AppliedAt","JobTitleSnapshot","OrganizationNameSnapshot","CoreSnapshot","ShareProfileDetails","ShareContactInfo","ConsentAt","ConsentVersion","ResumeFileId","ResumeSha256","ResumeContentType","ResumeSizeBytes","RetainUntil")
+                        ("Id","JobId","OrganizationId","CandidateUserId","Status","AppliedAt","JobTitleSnapshot","OrganizationNameSnapshot","CoreSnapshot","ShareProfileDetails","ShareContactInfo","ConsentAt","ConsentVersion","ResumeFileId","ResumeSha256","ResumeContentType","ResumeSizeBytes","RetainUntil","CurrentStageId","StageEnteredAt")
                     VALUES
-                        (@id,@jid,@org,@uid,'Active',now() - interval '5 minutes','DailySeed','Org','{"fullName":"Ada"}'::jsonb,FALSE,FALSE,now(),'m4-consent-v1',@rid,repeat('A',64),'application/pdf',100,now() + interval '12 months')
+                        (@id,@jid,@org,@uid,'Active',now() - interval '5 minutes','DailySeed','Org','{"fullName":"Ada"}'::jsonb,FALSE,FALSE,now(),'m4-consent-v1',@rid,repeat('A',64),'application/pdf',100,now() + interval '12 months',@sid,now() - interval '5 minutes')
                     """, conn, tx))
                 {
                     aCmd.Parameters.AddWithValue("id", Guid.NewGuid());
@@ -533,6 +562,7 @@ public sealed class ApplicationApplyIdempotencyAndConcurrencyTests(PostgresFixtu
                     aCmd.Parameters.AddWithValue("org", org.Id);
                     aCmd.Parameters.AddWithValue("uid", cand.Session.UserId);
                     aCmd.Parameters.AddWithValue("rid", cand.ResumeId!.Value);
+                    aCmd.Parameters.AddWithValue("sid", sid);
                     await aCmd.ExecuteNonQueryAsync();
                 }
             }

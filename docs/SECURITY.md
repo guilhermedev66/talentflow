@@ -117,3 +117,27 @@ Job `description` and requirement `text` are checked against a documented list o
 - No application content, cover letter, snapshot or file name goes to logs, audit rows or error messages; `AuditEvent` holds actor, organization, action and ids.
 - Limitations: rate limits are in process memory per instance; the scan queue is the database state (no persistent queue with sophisticated retry/backoff); account deletion and the `Restrict` foreign keys that reference users are handled in M8.
 
+## M5 security notes: recruitment pipeline
+
+### Authorization and data access
+- Every pipeline route uses the declarative organization policies; the tenant comes from `X-Organization-Id` (validated by the tenant middleware) and every query goes through the normal tenant filter. Resolution is always organization → job → application → child with `(child.Id == id && child.ApplicationId == application.Id && application.JobId == jobId)`; mixed ids, other organizations, stages of another job, an inactive organization and Recruiter on Admin-only routes (`hire`, `reopen`, `PUT stages/order` is job-scoped) all answer the same `404`. No PlatformAdmin shortcut. The actor's membership (and Admin role where required) and the organization status are **re-checked inside the transaction**.
+- Candidate reads still go only through `CandidateApplicationQueries` with an explicit projection (never an entity): external status `Active`/`Withdrawn`/`Hired`/`Closed`, visible stage names only, timeline limited to visible destinations. The `IgnoreQueryFilters` allowlist is unchanged.
+- `RevealTo` stays the single decision point for Details and contact in every recruiter response, now including the Kanban: `Active` and `Hired` show them (with consent and a `VisibleToApplied` profile), `Rejected` and `Withdrawn` hide them.
+
+### Lock order and concurrency
+- **Global order: advisory(user) → Job → Application → ResumeFile.** Move, reject, hire and reopen take `Job FOR SHARE` then `Application FOR UPDATE`; evaluations and notes take `Job FOR SHARE` then `Application FOR SHARE`; stage configuration takes `Job FOR UPDATE`; applying keeps `advisory(user) → Job FOR SHARE → ResumeFile FOR SHARE → Application insert`. **`AspNetUsers` is never locked `FOR UPDATE`** outside `AuthService` (deadlock with the `FOR KEY SHARE` taken by foreign keys such as `ByUserId`). The candidate's withdrawal locks only the application row, so no cycle exists.
+- Concurrent moves of the same application with the same `If-Match`: one wins, the other gets `412`/`409`. Moving versus stage configuration serializes on the job lock. Duplicate concurrent evaluations: the unique `(ApplicationId, StageId, EvaluatorUserId)` index gives one `201` and one `409`, never `500`.
+- Stage reordering updates `Order` in two phases inside one transaction because of the unique `(JobId, Order)` index; stage names are unique per job case-insensitively (index on `lower("Name")`); `Application`, `Offer` and `Hired` are each unique per job through partial unique indexes.
+
+### History, privacy and audit
+- `ApplicationMovement` (rich: reason code, internal note, actor, from/to stage and status) and `ApplicationEvent` (candidate-safe: type, time, destination stage; no note, no reason) are **append-only**: the `DbContext` throws on any update or delete of either. Each transition writes both in the same transaction as the state change.
+- Audit events carry only ids and action codes (`application.stage_changed`, `application.rejected`, `application.hired`, `application.reopened`, evaluation and note actions); never a note, comment, evaluation text or `Note` of a movement. Logs and error bodies follow the same rule.
+- Notes, evaluations and `ApplicationMovement.Note` are free text written by people: they are plain text (the frontend escapes), limited in size and stripped of control and bidi characters, and there is **no automatic sensitive-attribute heuristic** on them; the rejection reason is a closed list. They are never visible to the candidate.
+- **No ranking and no automated decision:** nothing is ordered, scored, rejected or moved automatically; the Kanban sorts only by application date or stage-entry date; recommendation counts are shown under the anti-anchoring rule and are never an aggregate. Human review is mandatory.
+
+### Fixes to M4 behavior
+- `JobApplication.Withdraw` now applies only to `Active` applications (`Rejected` and `Hired` are `409 not_withdrawable`); the public `CanShowContact` was removed so that `RevealTo` is the only way to decide what a recruiter sees.
+
+### M5 limitations
+- Rate limiting is in memory and per instance (like M1-M4); there are no notifications until M7; the content of notes, evaluations and `ApplicationMovement.Note` is not purged or anonymized until M8 (deletion requests recorded in M2 do not touch it yet); the Kanban runs a constant number of queries per request (stages, one aggregated count query and at most one card query per stage, so at most 14), not one per card; the sensitive-term heuristic is not applied to human-written feedback text.
+
