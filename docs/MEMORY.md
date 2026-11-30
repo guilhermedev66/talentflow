@@ -8,3 +8,8 @@
 - `.env` local (gitignored) tem a senha do Postgres do compose.
 - Codex (Security QA/QA/Backend) às vezes devolve uma recusa espúria ("sistemas de votação") DEPOIS de concluir o trabalho; sempre verificar o artefato em disco, não a mensagem do chat. Reenviar com contexto explícito funciona.
 - M1: decisões de segurança vinculantes em docs/M1_SPEC.md (seção pós-revisão). Org roles só via Membership; refresh token no corpo JSON; consumo atômico de refresh.
+- Maestri: `maestri ask` costuma retornar ANTES de o agente terminar (terminal ainda 'Working'). Não reenviar; enfileirar um segundo ask 'quando concluir, responda com o relatório' em background; só rodar dotnet test depois que o agente ficar ocioso (builds concorrentes corrompem resultado).
+- Papéis que funcionaram: Codex Backend implementa/corrige src/; Claude Backend Fallback e Codex QA escrevem testes (TDD: teste falho antes do fix); Antigravity faz revisão de segurança/reverificação. Security QA (Codex) trava com recusa espúria: usar Antigravity no lugar.
+- Limites: Codex com limite semanal baixo (~25% em 2026-11-30); preferir Claude Fallback/Antigravity para o grosso do M2+.
+- Regressão real encontrada: correção de segurança afrouxou RBAC (GET /members) e um teste consolidou o erro; sempre cruzar mudança de asserção com docs/API_CONTRACTS.md.
+- Rate limit: decidir por metadata/nome de política do endpoint, nunca por comparação literal de path (barra final contornava).

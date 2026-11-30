@@ -13,9 +13,9 @@ public sealed class AuthController(AuthService auth) : ControllerBase
 {
     public sealed record RegisterRequest([Required, EmailAddress, StringLength(256)] string Email,
         [Required, MinLength(10), StringLength(128)] string Password, [Required, StringLength(200)] string DisplayName);
-    public sealed record LoginRequest([Required, EmailAddress] string Email, [Required] string Password);
-    public sealed record RefreshRequest([Required] string RefreshToken);
-    public sealed record LogoutRequest([Required] string RefreshToken);
+    public sealed record LoginRequest([Required, EmailAddress] string Email, [Required, StringLength(128)] string Password);
+    public sealed record RefreshRequest([Required, StringLength(256)] string RefreshToken);
+    public sealed record LogoutRequest([Required, StringLength(256)] string RefreshToken);
 
     [AllowAnonymous, EnableRateLimiting("auth-register")]
     [HttpPost("register")]
@@ -48,7 +48,7 @@ public sealed class AuthController(AuthService auth) : ControllerBase
         return Ok(result);
     }
 
-    [EnableRateLimiting("auth-refresh")]
+    [EnableRateLimiting("auth-session-write")]
     [HttpPost("logout")]
     public async Task<IActionResult> Logout(LogoutRequest request, CancellationToken ct)
     {
@@ -61,7 +61,7 @@ public sealed class AuthController(AuthService auth) : ControllerBase
         return NoContent();
     }
 
-    [EnableRateLimiting("auth-refresh")]
+    [EnableRateLimiting("auth-session-write")]
     [HttpPost("logout-all")]
     public async Task<IActionResult> LogoutAll(CancellationToken ct)
     {
@@ -70,7 +70,7 @@ public sealed class AuthController(AuthService auth) : ControllerBase
         return NoContent();
     }
 
-    [EnableRateLimiting("auth-refresh")]
+    [EnableRateLimiting("auth-me")]
     [HttpGet("me")]
     public async Task<IActionResult> Me()
     {

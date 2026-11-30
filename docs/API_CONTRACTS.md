@@ -20,8 +20,8 @@ All error responses use `application/problem+json`. Endpoints require a valid be
 | `POST /api/organizations` | `{ name, slug }` | `201` organization | Any authenticated user can onboard an organization and becomes its OrganizationAdmin. Maximum three created by that user. |
 | `GET /api/organizations` | — | `200` array | Lists only the caller's active memberships. |
 | `GET /api/organizations/{id}` | — | `200` organization | Requires matching tenant header and active membership; otherwise `404`. |
-| `GET /api/organizations/{id}/members` | — | `200` member array | OrganizationAdmin only. |
-| `POST /api/organizations/{id}/members` | `{ email, role }` | `201` member | Admin only; email must identify an active existing user; role is Recruiter or OrganizationAdmin. |
+| `GET /api/organizations/{id}/members` | — | `200` member array | OrganizationAdmin only; Recruiter receives `404`. |
+| `POST /api/organizations/{id}/members` | `{ email, role }` | `201 { membershipId, role, email }` | Admin only; email must identify an active existing user; role is Recruiter or OrganizationAdmin. The response echoes the submitted email and does not include the target's user ID or display name. |
 | `PATCH /api/organizations/{id}/members/{membershipId}` | `{ role }` | `200 { id, role }` | Admin only; cannot demote the last active admin (`409`). |
 | `DELETE /api/organizations/{id}/members/{membershipId}` | — | `204` | Admin only; cannot remove the last active admin (`409`). |
 

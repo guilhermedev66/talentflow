@@ -28,12 +28,16 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasKey(x => x.Id);
             e.Property(x => x.Name).HasMaxLength(200).IsRequired();
             e.Property(x => x.Slug).HasMaxLength(80).IsRequired();
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.CreatedByUserId);
             e.HasIndex(x => x.Slug).IsUnique();
         });
         builder.Entity<Membership>(e =>
         {
             e.HasKey(x => x.Id);
             e.Property(x => x.Role).HasConversion<string>().HasMaxLength(40);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.UserId, x.OrganizationId }).IsUnique().HasFilter("\"RemovedAt\" IS NULL");
             e.HasIndex(x => new { x.OrganizationId, x.UserId, x.RemovedAt });
         });
@@ -67,4 +71,48 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
 
     private void ApplyTenantFilter<TEntity>(ModelBuilder modelBuilder) where TEntity : class, ITenantEntity =>
         modelBuilder.Entity<TEntity>().HasQueryFilter(entity => TenantOrganizationId != null && entity.OrganizationId == TenantOrganizationId);
+
+    public override int SaveChanges() => SaveChanges(acceptAllChangesOnSuccess: true);
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        ValidateTenantWrites();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
+        SaveChangesAsync(acceptAllChangesOnSuccess: true, cancellationToken);
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        ValidateTenantWrites();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void ValidateTenantWrites()
+    {
+        ChangeTracker.DetectChanges();
+        foreach (var entry in ChangeTracker.Entries().Where(e => e.Entity is ITenantEntity))
+        {
+            var entity = (ITenantEntity)entry.Entity;
+            var organizationId = entry.Property(nameof(ITenantEntity.OrganizationId));
+
+            if (entry.State is EntityState.Modified or EntityState.Deleted)
+            {
+                if (organizationId.IsModified || !Equals(organizationId.OriginalValue, organizationId.CurrentValue))
+                    throw new InvalidOperationException("OrganizationId cannot be changed after an entity is persisted.");
+                if (TenantOrganizationId != entity.OrganizationId)
+                    throw new InvalidOperationException("Tenant-scoped entities can only be changed inside their active organization.");
+                continue;
+            }
+
+            if (entry.State != EntityState.Added) continue;
+            if (TenantOrganizationId == entity.OrganizationId) continue;
+
+            var organizationCreation = entity is Membership membership && ChangeTracker.Entries<Organization>()
+                .Any(o => o.State == EntityState.Added && o.Entity.Id == membership.OrganizationId && o.Entity.CreatedByUserId == membership.UserId);
+            if (!organizationCreation)
+                throw new InvalidOperationException("Tenant-scoped entities can only be created inside their active organization.");
+        }
+    }
 }

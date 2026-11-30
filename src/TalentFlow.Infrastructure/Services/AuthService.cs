@@ -25,6 +25,9 @@ public sealed class AuthService(
 {
     private static readonly TimeSpan AccessLifetime = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(14);
+    private static readonly ApplicationUser DummyLoginUser = new();
+    private static readonly string DummyPasswordHash = new PasswordHasher<ApplicationUser>()
+        .HashPassword(DummyLoginUser, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
 
     public async Task<(IdentityResult? Result, UserProfile? User)> RegisterAsync(string email, string password, string displayName, CancellationToken ct)
     {
@@ -42,6 +45,7 @@ public sealed class AuthService(
         var now = time.GetUtcNow();
         if (user is null)
         {
+            _ = users.PasswordHasher.VerifyHashedPassword(DummyLoginUser, DummyPasswordHash, password);
             await AuditAsync(null, null, "auth.login.failed", null, null, ip, ct);
             return null;
         }
@@ -67,9 +71,10 @@ public sealed class AuthService(
         if (string.IsNullOrWhiteSpace(rawToken)) return null;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var hash = Hash(rawToken);
-        var id = await db.RefreshTokens.AsNoTracking().Where(x => x.TokenHash == hash).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
-        if (id is null) return null;
-        var old = await db.RefreshTokens.FromSqlInterpolated($"SELECT * FROM \"RefreshTokens\" WHERE \"Id\" = {id.Value} FOR UPDATE").SingleAsync(ct);
+        var token = await db.RefreshTokens.AsNoTracking().Where(x => x.TokenHash == hash)
+            .Select(x => new { x.Id, x.UserId }).SingleOrDefaultAsync(ct);
+        if (token is null || !await LockUserAsync(token.UserId, ct)) return null;
+        var old = await db.RefreshTokens.FromSqlInterpolated($"SELECT * FROM \"RefreshTokens\" WHERE \"Id\" = {token.Id} FOR UPDATE").SingleAsync(ct);
         var now = time.GetUtcNow();
         if (old.UsedAt is not null || old.RevokedAt is not null)
         {
@@ -89,6 +94,7 @@ public sealed class AuthService(
         if (consumed != 1)
         {
             await RevokeFamilyAsync(old.FamilyId, now, ct);
+            await AuditAsync(old.UserId, null, "auth.refresh.replay", "Session", old.FamilyId.ToString(), ip, ct);
             await tx.CommitAsync(ct);
             return null;
         }
@@ -116,19 +122,25 @@ public sealed class AuthService(
 
     public async Task<bool> LogoutAsync(Guid userId, Guid familyId, string rawToken, string? ip, CancellationToken ct)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockUserAsync(userId, ct)) return false;
         var hash = Hash(rawToken);
         if (!await db.RefreshTokens.AnyAsync(x => x.UserId == userId && x.FamilyId == familyId && x.TokenHash == hash, ct)) return false;
         await db.RefreshTokens.Where(x => x.UserId == userId && x.FamilyId == familyId && x.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, time.GetUtcNow()), ct);
         await AuditAsync(userId, null, "auth.logout", "Session", familyId.ToString(), ip, ct);
+        await tx.CommitAsync(ct);
         return true;
     }
 
     public async Task LogoutAllAsync(Guid userId, string? ip, CancellationToken ct)
     {
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockUserAsync(userId, ct)) return;
         await db.RefreshTokens.Where(x => x.UserId == userId && x.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, time.GetUtcNow()), ct);
         await AuditAsync(userId, null, "auth.logout_all", null, null, ip, ct);
+        await tx.CommitAsync(ct);
     }
 
     public async Task<UserProfile?> GetProfileAsync(Guid userId)
@@ -173,4 +185,7 @@ public sealed class AuthService(
 
     private static string Hash(string raw) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
     private static UserProfile Profile(ApplicationUser user, string role) => new(user.Id, user.Email ?? string.Empty, user.DisplayName, role);
+
+    private async Task<bool> LockUserAsync(Guid userId, CancellationToken ct) =>
+        await db.Users.FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\" = {userId} FOR UPDATE").SingleOrDefaultAsync(ct) is not null;
 }

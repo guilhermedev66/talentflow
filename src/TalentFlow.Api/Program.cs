@@ -1,13 +1,17 @@
 using System.Security.Claims;
+using System.Globalization;
+using System.Text.Json;
 using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.IdentityModel.Tokens;
+using TalentFlow.Api.Authorization;
 using TalentFlow.Infrastructure.Identity;
 using TalentFlow.Infrastructure.Persistence;
 using TalentFlow.Infrastructure.Services;
@@ -24,6 +28,12 @@ var issuer = builder.Configuration["Jwt:Issuer"] ?? "TalentFlow";
 var audience = builder.Configuration["Jwt:Audience"] ?? "TalentFlow.Api";
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? "Host=localhost;Database=talentflow;Username=talentflow";
+if (!builder.Environment.IsDevelopment() && !testing)
+{
+    var allowedHosts = builder.Configuration["AllowedHosts"];
+    if (string.IsNullOrWhiteSpace(allowedHosts) || allowedHosts.Split(';').Any(host => host.Trim() is "" or "*"))
+        throw new InvalidOperationException("Configure AllowedHosts with explicit host names outside Development and Testing; '*' is not allowed.");
+}
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<ICurrentTenant, CurrentTenant>();
@@ -76,7 +86,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
             var sid = context.Principal?.FindFirstValue("sid");
             if (!Guid.TryParse(sub, out var userId) || !Guid.TryParse(sid, out var familyId)) { context.Fail("Invalid session."); return; }
             var db = context.HttpContext.RequestServices.GetRequiredService<ApplicationDbContext>();
-            var now = TimeProvider.System.GetUtcNow();
+            var now = context.HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow();
             var stamp = context.Principal?.FindFirstValue("ssv");
             var currentStamp = await db.Users.Where(x => x.Id == userId && x.IsActive).Select(x => x.SecurityStamp)
                 .SingleOrDefaultAsync(context.HttpContext.RequestAborted);
@@ -87,16 +97,27 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         }
     };
 });
-builder.Services.AddAuthorizationBuilder().SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder()
-    .RequireAuthenticatedUser().Build());
+builder.Services.AddScoped<IAuthorizationHandler, OrganizationMemberHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, OrganizationAdminHandler>();
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
+    .AddPolicy("OrganizationMember", policy => policy.Requirements.Add(new OrganizationMemberRequirement()))
+    .AddPolicy("OrganizationAdmin", policy => policy.Requirements.Add(new OrganizationAdminRequirement()));
 
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.OnRejected = async (context, token) =>
     {
-        context.HttpContext.Response.ContentType = "application/problem+json";
-        await context.HttpContext.Response.WriteAsJsonAsync(new ProblemDetails
+        var response = context.HttpContext.Response;
+        response.StatusCode = StatusCodes.Status429TooManyRequests;
+        response.ContentType = "application/problem+json";
+        if (!response.Headers.ContainsKey("Retry-After") &&
+            context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+        {
+            response.Headers.RetryAfter = ((long)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+        }
+        await JsonSerializer.SerializeAsync(response.Body, new ProblemDetails
         {
             Status = StatusCodes.Status429TooManyRequests,
             Title = "Too many requests.",
@@ -106,11 +127,16 @@ builder.Services.AddRateLimiter(options =>
     AddPolicy(options, "auth-login", 10, TimeSpan.FromMinutes(1));
     AddPolicy(options, "auth-register", 10, TimeSpan.FromMinutes(1));
     AddPolicy(options, "auth-refresh", 20, TimeSpan.FromMinutes(1));
+    var sessionWriteIpLimiter = AddUserOrIpPolicy(options, "auth-session-write", 20, 60, TimeSpan.FromMinutes(1));
+    var meIpLimiter = AddUserOrIpPolicy(options, "auth-me", 60, 120, TimeSpan.FromMinutes(1));
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(sessionWriteIpLimiter, meIpLimiter);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));
     AddPolicy(options, "membership-write", 30, TimeSpan.FromMinutes(1));
 });
 
 var origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+if (origins.Any(origin => !IsValidCorsOrigin(origin)))
+    throw new InvalidOperationException("Cors:AllowedOrigins entries must be non-empty absolute HTTP(S) origins without a path, query, fragment, or wildcard.");
 builder.Services.AddCors(options => options.AddPolicy("configured-origins", policy =>
 {
     if (origins.Length > 0) policy.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod();
@@ -132,6 +158,7 @@ app.Use(async (context, next) =>
 app.UseRouting();
 app.UseCors("configured-origins");
 app.UseAuthentication();
+app.UseRateLimiter();
 app.Use(async (context, next) =>
 {
     if (context.User.Identity?.IsAuthenticated == true && context.Request.Path.StartsWithSegments("/api/organizations")
@@ -139,15 +166,20 @@ app.Use(async (context, next) =>
     {
         var userId = context.User.FindFirstValue("sub");
         if (!Guid.TryParse(userId, out var uid) || !Guid.TryParse(rawOrg.ToString(), out var oid))
-        { context.Response.StatusCode = StatusCodes.Status404NotFound; return; }
+        { await WriteTenantNotFoundAsync(context); return; }
         var db = context.RequestServices.GetRequiredService<ApplicationDbContext>();
-        context.RequestServices.GetRequiredService<ICurrentTenant>().OrganizationId = oid;
-        var active = await db.Memberships.AnyAsync(m => m.UserId == uid && m.OrganizationId == oid && m.RemovedAt == null, context.RequestAborted);
-        if (!active) { context.Response.StatusCode = StatusCodes.Status404NotFound; return; }
+        var tenant = context.RequestServices.GetRequiredService<ICurrentTenant>();
+        tenant.OrganizationId = oid;
+        var active = await db.Organizations.AnyAsync(o => o.Id == oid && o.IsActive, context.RequestAborted)
+            && await db.Memberships.AnyAsync(m => m.UserId == uid && m.OrganizationId == oid && m.RemovedAt == null, context.RequestAborted);
+        if (!active)
+        {
+            await WriteTenantNotFoundAsync(context);
+            return;
+        }
     }
     await next();
 });
-app.UseRateLimiter();
 app.UseAuthorization();
 app.MapControllers();
 app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
@@ -162,12 +194,61 @@ static void AddPolicy(RateLimiterOptions options, string name, int permits, Time
         httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions { PermitLimit = permits, Window = window, QueueLimit = 0, AutoReplenishment = true }));
 
+static PartitionedRateLimiter<HttpContext> AddUserOrIpPolicy(
+    RateLimiterOptions options, string name, int userPermits, int ipPermits, TimeSpan window)
+{
+    options.AddPolicy(name, httpContext => RateLimitPartition.GetFixedWindowLimiter(
+        httpContext.User.FindFirstValue("sub") ?? $"ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = userPermits, Window = window, QueueLimit = 0, AutoReplenishment = true }));
+
+    return PartitionedRateLimiter.Create<HttpContext, string>(httpContext =>
+    {
+        var endpointPolicy = httpContext.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
+        if (!string.Equals(endpointPolicy, name, StringComparison.Ordinal))
+            return RateLimitPartition.GetNoLimiter<string>("not-applicable");
+        var ip = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter($"{name}:{ip}",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = ipPermits, Window = window, QueueLimit = 0, AutoReplenishment = true });
+    });
+}
+
+static bool IsValidCorsOrigin(string? origin)
+{
+    if (string.IsNullOrWhiteSpace(origin) || origin != origin.Trim() || origin.Contains('*')) return false;
+    if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
+    if (!uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+        && !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+    if (string.IsNullOrWhiteSpace(uri.Host) || !string.IsNullOrEmpty(uri.UserInfo)) return false;
+    var separator = origin.IndexOf("://", StringComparison.Ordinal);
+    if (separator < 0) return false;
+    var authority = origin[(separator + 3)..];
+    return authority.Length > 0 && authority.IndexOfAny(['/', '?', '#', '*']) < 0
+        && uri.AbsolutePath == "/" && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment);
+}
+
+static async Task WriteTenantNotFoundAsync(HttpContext context)
+{
+    context.Response.StatusCode = StatusCodes.Status404NotFound;
+    var problemDetails = context.RequestServices.GetRequiredService<IProblemDetailsService>();
+    await problemDetails.TryWriteAsync(new ProblemDetailsContext
+    {
+        HttpContext = context,
+        ProblemDetails = new ProblemDetails
+        {
+            Status = StatusCodes.Status404NotFound,
+            Title = "Not Found",
+            Type = "https://tools.ietf.org/html/rfc9110#section-15.5.5"
+        }
+    });
+}
+
 static async Task SeedRolesAndOptionalAdminAsync(WebApplication app)
 {
     var configured = app.Configuration["Seed:PlatformAdmin:Email"] is not null || app.Configuration["Seed:PlatformAdmin:Password"] is not null;
     if (app.Environment.IsProduction() && configured)
         throw new InvalidOperationException("PlatformAdmin seeding is forbidden in Production.");
     using var scope = app.Services.CreateScope();
+    var time = scope.ServiceProvider.GetRequiredService<TimeProvider>();
     if (app.Environment.IsEnvironment("Testing"))
         await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.MigrateAsync();
     var roles = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
@@ -182,7 +263,7 @@ static async Task SeedRolesAndOptionalAdminAsync(WebApplication app)
         throw new InvalidOperationException("Seed:PlatformAdmin:Email and Password must both be configured.");
     var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
     if (await users.FindByEmailAsync(email) is not null) return;
-    var user = new ApplicationUser { Id = Guid.NewGuid(), UserName = email, Email = email, DisplayName = "Platform Administrator", CreatedAt = TimeProvider.System.GetUtcNow(), IsActive = true };
+    var user = new ApplicationUser { Id = Guid.NewGuid(), UserName = email, Email = email, DisplayName = "Platform Administrator", CreatedAt = time.GetUtcNow(), IsActive = true };
     var created = await users.CreateAsync(user, password);
     if (!created.Succeeded) throw new InvalidOperationException("PlatformAdmin seed user could not be created.");
     var assigned = await users.AddToRoleAsync(user, "PlatformAdmin");

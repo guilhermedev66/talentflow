@@ -55,4 +55,39 @@ public class LayerDependencyTests
         var path = Path.Combine(Root, "src", "TalentFlow.Domain", "TalentFlow.Domain.csproj");
         Assert.Empty(XDocument.Load(path).Descendants("PackageReference"));
     }
+
+    [Fact]
+    public void Tenant_filter_bypasses_and_raw_sql_calls_are_allowlisted()
+    {
+        var migrations = new[]
+        {
+            "src/TalentFlow.Infrastructure/Migrations/20261130121102_InitialM1.cs",
+            "src/TalentFlow.Infrastructure/Migrations/20261130124438_AddOrganizationMembershipForeignKeys.cs"
+        };
+        var allowlist = new Dictionary<string, string[]>(StringComparer.Ordinal)
+        {
+            ["IgnoreQueryFilters"] = ["src/TalentFlow.Infrastructure/Persistence/MembershipQueries.cs"],
+            ["FromSqlRaw"] = migrations,
+            ["ExecuteSqlRaw"] = migrations
+        };
+        var patterns = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["IgnoreQueryFilters"] = @"\bIgnoreQueryFilters\s*(?:<[^>]+>)?\s*\(",
+            ["FromSqlRaw"] = @"\bFromSqlRaw(?:Async)?\s*(?:<[^>]+>)?\s*\(",
+            ["ExecuteSqlRaw"] = @"\bExecuteSqlRaw(?:Async)?\s*(?:<[^>]+>)?\s*\("
+        };
+        var violations = Directory.GetFiles(Path.Combine(Root, "src"), "*.cs", SearchOption.AllDirectories)
+            .Select(file => new
+            {
+                Path = Path.GetRelativePath(Root, file).Replace('\\', '/'),
+                Source = File.ReadAllText(file)
+            })
+            .SelectMany(file => patterns
+                .Where(entry => System.Text.RegularExpressions.Regex.IsMatch(file.Source, entry.Value))
+                .Where(entry => !allowlist[entry.Key].Contains(file.Path, StringComparer.Ordinal))
+                .Select(entry => $"{entry.Key} in {file.Path}"))
+            .ToArray();
+
+        Assert.Empty(violations);
+    }
 }

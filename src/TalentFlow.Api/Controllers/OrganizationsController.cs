@@ -15,13 +15,15 @@ namespace TalentFlow.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/organizations")]
-public sealed class OrganizationsController(ApplicationDbContext db, UserManager<ApplicationUser> users, ICurrentTenant tenant, MembershipQueries membershipQueries, TimeProvider time) : ControllerBase
+public sealed class OrganizationsController(ApplicationDbContext db, UserManager<ApplicationUser> users,
+    MembershipQueries membershipQueries, IAuthorizationService authorization, TimeProvider time) : ControllerBase
 {
     public sealed record CreateOrganizationRequest([Required, StringLength(200)] string Name, [Required, StringLength(80)] string Slug);
-    public sealed record AddMemberRequest([Required, EmailAddress, StringLength(256)] string Email, [Required] string Role);
-    public sealed record ChangeRoleRequest([Required] string Role);
+    public sealed record AddMemberRequest(string? Email, string? Role);
+    public sealed record ChangeRoleRequest(string? Role);
     public sealed record OrganizationResponse(Guid Id, string Name, string Slug, string Role, DateTimeOffset CreatedAt);
     public sealed record MemberResponse(Guid Id, Guid UserId, string Email, string DisplayName, string Role, DateTimeOffset CreatedAt);
+    public sealed record MemberCreatedResponse(Guid MembershipId, string Role, string Email);
 
     [HttpPost, EnableRateLimiting("organization-create")]
     public async Task<IActionResult> Create(CreateOrganizationRequest request, CancellationToken ct)
@@ -58,7 +60,7 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
     [HttpGet("{id:guid}")]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct)
     {
-        if (!TenantMatches(id)) return NotFound();
+        if (!await IsOrganizationMemberAsync(id)) return NotFound();
         var result = await (from m in db.Memberships
                             join o in db.Organizations on m.OrganizationId equals o.Id
                             where o.Id == id && m.UserId == UserId() && m.RemovedAt == null && o.IsActive
@@ -69,7 +71,7 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
     [HttpGet("{id:guid}/members")]
     public async Task<IActionResult> Members(Guid id, CancellationToken ct)
     {
-        if (!await IsAdminAsync(id, ct)) return NotFound();
+        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         var result = await (from m in db.Memberships
                             join u in users.Users on m.UserId equals u.Id
                             where m.OrganizationId == id && m.RemovedAt == null
@@ -81,26 +83,41 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
     [HttpPost("{id:guid}/members"), EnableRateLimiting("membership-write")]
     public async Task<IActionResult> AddMember(Guid id, AddMemberRequest request, CancellationToken ct)
     {
-        if (!await IsAdminAsync(id, ct)) return NotFound();
+        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         if (!TryRole(request.Role, out var role)) return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["role"] = ["Role must be Recruiter or OrganizationAdmin."] }));
+        if (string.IsNullOrWhiteSpace(request.Email) || request.Email.Length > 256 || !new EmailAddressAttribute().IsValid(request.Email))
+            return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["email"] = ["A valid email is required."] }));
         var user = await users.FindByEmailAsync(request.Email);
         if (user is null || !user.IsActive) return NotFound();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockOrganizationAsync(id, ct)) return NotFound();
+        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         if (await db.Memberships.AnyAsync(m => m.UserId == user.Id && m.OrganizationId == id && m.RemovedAt == null, ct))
-            return Problem(statusCode: 409, title: "User is already a member.");
+            return Problem(statusCode: StatusCodes.Status409Conflict, title: "User is already a member.");
         var membership = new Membership(user.Id, id, role, time.GetUtcNow());
         db.Memberships.Add(membership);
-        db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), id, "membership.created", "Membership", membership.Id.ToString(), Ip()));
-        await db.SaveChangesAsync(ct);
-        return Created($"/api/organizations/{id}/members/{membership.Id}", new MemberResponse(membership.Id, user.Id, user.Email!, user.DisplayName, role.ToString(), membership.CreatedAt));
+        var auditEvent = new AuditEvent(time.GetUtcNow(), UserId(), id, "membership.created", "Membership", membership.Id.ToString(), Ip());
+        db.AuditEvents.Add(auditEvent);
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateException)
+        {
+            await tx.RollbackAsync(ct);
+            db.Entry(membership).State = EntityState.Detached;
+            db.Entry(auditEvent).State = EntityState.Detached;
+            return Problem(statusCode: StatusCodes.Status409Conflict, title: "User is already a member.");
+        }
+        await tx.CommitAsync(ct);
+        return Created($"/api/organizations/{id}/members/{membership.Id}", new MemberCreatedResponse(membership.Id, role.ToString(), request.Email));
     }
 
     [HttpPatch("{id:guid}/members/{membershipId:guid}"), EnableRateLimiting("membership-write")]
     public async Task<IActionResult> ChangeRole(Guid id, Guid membershipId, ChangeRoleRequest request, CancellationToken ct)
     {
+        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         if (!TryRole(request.Role, out var role)) return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["role"] = ["Role must be Recruiter or OrganizationAdmin."] }));
-        if (!await IsAdminAsync(id, ct)) return NotFound();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (!await LockOrganizationAsync(id, ct)) return NotFound();
+        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == id && m.RemovedAt == null, ct);
         if (target is null) return NotFound();
         if (target.Role == OrganizationRole.OrganizationAdmin && role != OrganizationRole.OrganizationAdmin &&
@@ -115,9 +132,10 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
     [HttpDelete("{id:guid}/members/{membershipId:guid}"), EnableRateLimiting("membership-write")]
     public async Task<IActionResult> Remove(Guid id, Guid membershipId, CancellationToken ct)
     {
-        if (!await IsAdminAsync(id, ct)) return NotFound();
+        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (!await LockOrganizationAsync(id, ct)) return NotFound();
+        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == id && m.RemovedAt == null, ct);
         if (target is null) return NotFound();
         if (target.Role == OrganizationRole.OrganizationAdmin &&
@@ -129,12 +147,17 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
         return NoContent();
     }
 
-    private async Task<bool> IsAdminAsync(Guid orgId, CancellationToken ct) =>
-        TenantMatches(orgId) && await db.Memberships.AnyAsync(m => m.OrganizationId == orgId && m.UserId == UserId() && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin, ct);
-    private bool TenantMatches(Guid id) => tenant.OrganizationId == id;
+    private async Task<bool> IsOrganizationMemberAsync(Guid orgId) =>
+        (await authorization.AuthorizeAsync(User, orgId, "OrganizationMember")).Succeeded;
+    private async Task<bool> IsOrganizationAdminAsync(Guid orgId) =>
+        (await authorization.AuthorizeAsync(User, orgId, "OrganizationAdmin")).Succeeded;
     private async Task<bool> LockOrganizationAsync(Guid id, CancellationToken ct) =>
-        await db.Organizations.FromSqlInterpolated($"SELECT * FROM \"Organizations\" WHERE \"Id\" = {id} FOR UPDATE").SingleOrDefaultAsync(ct) is not null;
-    private static bool TryRole(string role, out OrganizationRole value) => Enum.TryParse(role, true, out value) && Enum.IsDefined(value);
+        await db.Organizations.FromSqlInterpolated($"SELECT * FROM \"Organizations\" WHERE \"Id\" = {id} AND \"IsActive\" = TRUE FOR UPDATE").SingleOrDefaultAsync(ct) is not null;
+    private static bool TryRole(string? role, out OrganizationRole value)
+    {
+        value = default;
+        return !string.IsNullOrWhiteSpace(role) && Enum.TryParse(role, true, out value) && Enum.IsDefined(value);
+    }
     private Guid UserId() => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub")!);
     private string? Ip() => HttpContext.Connection.RemoteIpAddress?.ToString();
 }
