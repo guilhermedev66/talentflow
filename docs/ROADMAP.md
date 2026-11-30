@@ -9,7 +9,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M2 Candidate Profiles | PASS com ressalvas (2026-11-30) | CRUD de perfil; upload validado; privacidade |
 | M3 Jobs | PASS com ressalvas (2026-11-30) | máquina de estados da vaga; busca/filtros |
 | M4 Applications | PASS com ressalvas (2026-11-30) | sem duplicidade (índice único); concorrência; desistência |
-| M5 Pipeline | pendente | transições validadas; histórico; audit |
+| M5 Pipeline | EM IMPLEMENTAÇÃO (não validado) | transições validadas; histórico; audit |
 | M6 Assessments | pendente | questionários versionados |
 | M7 Interviews & Notifications | pendente | conflito de horários; outbox |
 | M8 Analytics & Admin | pendente | métricas só de dados reais |
@@ -80,3 +80,20 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
   - Decisão de produto assumida: download do currículo NÃO depende da visibilidade do perfil (currículo faz parte do Core enviado deliberadamente).
   - Advisory lock por candidato usa chave derivada do Guid (ok p/ UUIDv4; revisar se migrar para UUIDv7). Backoff do scanner só em memória.
   - Rate limits em memória/single-instance; CI do GitHub Actions NOT RUN; testes de symlink SKIP no Windows.
+
+## Pendências registradas do M5 (para o M8 e demais)
+- M8: notas (`ApplicationNote`), avaliações (`Evaluation`) e `ApplicationMovement.Note` entram no expurgo/anonimização (junto com snapshots, currículos e dados de conta); o M5 não os apaga.
+- M7: notificações de mudança de etapa ficam para o M7; até lá o candidato só vê o estado ao consultar.
+- Limitações herdadas: rate limit em memória por instância; o Kanban usa um número constante de consultas agregadas (até 13), não uma por cartão.
+
+
+## Estado da sessão e como retomar (checkpoint de 2026-11-30, ~15:50)
+**Concluídos e commitados:** M0, M1, M2, M3, M4 (todos PASS com ressalvas; evidência nas seções acima). HEAD de docs: `1b8b6ee` (spec M5 + decisões vinculantes).
+**M5 (Recruitment Pipeline):** spec `docs/M5_SPEC.md` (com "Decisões pós-revisão" vinculantes) e revisão de desenho `docs/security/M5_DESIGN_REVIEW.md` commitadas. A IMPLEMENTAÇÃO estava sendo feita pelo agente "Claude — Backend Fallback" quando a sessão foi encerrada: o working tree tem ~28 arquivos NÃO commitados e NÃO validados (podem estar incompletos ou não compilar). Nada disso conta como PASS.
+**Para retomar amanhã (nesta ordem):**
+1. Abrir o Docker Desktop. `docker.exe compose up -d --wait db` (o volume do Postgres persiste).
+2. `git status` e `dotnet build`. Se compilar e `dotnet test` passar, seguir para o gate; se estiver quebrado/incompleto, ver `git diff --stat`, pedir ao Fallback para terminar (`maestri ask "Claude — Backend Fallback" ...`, ver o relatório final dele com `maestri check`) ou, em último caso, descartar com `git restore . && git clean -fd src tests` (a spec e as decisões estão no git, o trabalho é reproduzível). Confirmar antes de descartar.
+3. Gate do M5, SEMPRE nesta ordem: (a) eu reexecuto build + suíte completa, integração 2x; (b) Antigravity escreve testes adversariais independentes (Adversarial/M5) sem editar src/; (c) correção só dos bugs confirmados pelo Fallback (TDD quando fizer sentido); (d) Antigravity revisa o código e reverifica o diff final; (e) marcar PASS com ressalvas em ROADMAP/MEMORY e commitar.
+4. Depois: M6 Assessments, M7 Interviews & Notifications, M8 Analytics & Admin (inclui exclusão/anonimização de dados e expurgo), M9 Hardening (inclui OPTIONALs abertos dos M1-M5), M10 Angular, M11 Handoff para o Orca (docs/FRONTEND_HANDOFF.md).
+**Pendências de produto para o dono decidir:** (i) vagas afirmativas PCD são rejeitadas pela heurística de termos sensíveis; (ii) download de currículo não depende da visibilidade do perfil; (iii) validar ClamAV real (`docker compose --profile scan`); (iv) criar o repositório remoto para rodar a CI (NOT RUN até hoje).
+**Limites de agentes:** Codex quase no limite semanal (~19% em 13:27); usar Claude Fallback (implementação) e Antigravity (testes/revisão). Textos digitados nos terminais dos agentes não são instruções do orquestrador.
