@@ -66,7 +66,11 @@ public class LayerDependencyTests
         };
         var allowlist = new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
-            ["IgnoreQueryFilters"] = ["src/TalentFlow.Infrastructure/Persistence/MembershipQueries.cs"],
+            ["IgnoreQueryFilters"] = [
+                "src/TalentFlow.Infrastructure/Persistence/MembershipQueries.cs",
+                // M3: the single audited entry point for public job reads and candidate favorites.
+                "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs"
+            ],
             ["FromSqlRaw"] = migrations,
             ["ExecuteSqlRaw"] = migrations
         };
@@ -88,6 +92,25 @@ public class LayerDependencyTests
                 .Select(entry => $"{entry.Key} in {file.Path}"))
             .ToArray();
 
+        Assert.Empty(violations);
+    }
+
+    [Fact]
+    public void Anonymous_endpoints_are_allowlisted()
+    {
+        // Every anonymous surface must be listed here on purpose (and documented in docs/SECURITY.md).
+        string[] allowed =
+        [
+            "src/TalentFlow.Api/Controllers/AuthController.cs",
+            "src/TalentFlow.Api/Controllers/PublicJobsController.cs",
+            "src/TalentFlow.Api/Program.cs"
+        ];
+        var violations = Directory.GetFiles(Path.Combine(Root, "src"), "*.cs", SearchOption.AllDirectories)
+            .Select(file => Path.GetRelativePath(Root, file).Replace('\\', '/'))
+            .Where(path => !path.Contains("/obj/") && !path.Contains("/bin/"))
+            .Where(path => File.ReadAllText(Path.Combine(Root, path)).Contains("AllowAnonymous", StringComparison.Ordinal))
+            .Where(path => !allowed.Contains(path, StringComparer.Ordinal))
+            .ToArray();
         Assert.Empty(violations);
     }
 }

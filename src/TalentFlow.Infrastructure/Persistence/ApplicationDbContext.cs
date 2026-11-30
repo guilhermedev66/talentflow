@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using TalentFlow.Domain;
 using TalentFlow.Domain.Candidates;
+using TalentFlow.Domain.Jobs;
 using TalentFlow.Infrastructure.Identity;
 
 namespace TalentFlow.Infrastructure.Persistence;
@@ -24,6 +25,10 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     public DbSet<ProfessionalLink> ProfessionalLinks => Set<ProfessionalLink>();
     public DbSet<ResumeFile> ResumeFiles => Set<ResumeFile>();
     public DbSet<DataRequest> DataRequests => Set<DataRequest>();
+    public DbSet<Job> Jobs => Set<Job>();
+    public DbSet<JobRequirement> JobRequirements => Set<JobRequirement>();
+    public DbSet<JobStatusHistory> JobStatusHistories => Set<JobStatusHistory>();
+    public DbSet<JobFavorite> JobFavorites => Set<JobFavorite>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -165,6 +170,57 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.UserId, x.Type });
             e.HasIndex(x => x.UserId).IsUnique().HasFilter("\"Type\" = 'Deletion' AND \"Status\" = 'Pending'").HasDatabaseName("IX_DataRequests_OnePendingDeletionPerUser");
+        });
+
+
+        // M3 jobs: Job, JobRequirement and JobStatusHistory are tenant scoped (query filter + ValidateTenantWrites).
+        builder.Entity<Job>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Title).HasMaxLength(JobRules.MaxTitle).IsRequired();
+            e.Property(x => x.Description).HasMaxLength(JobRules.MaxDescription).IsRequired();
+            e.Property(x => x.Location).HasMaxLength(JobRules.MaxLocation).IsRequired();
+            e.Property(x => x.WorkMode).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.EmploymentType).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Seniority).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.SalaryMin).HasPrecision(14, 2);
+            e.Property(x => x.SalaryMax).HasPrecision(14, 2);
+            e.Property(x => x.Currency).HasMaxLength(3);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.OrganizationId, x.Status });
+            e.HasIndex(x => new { x.OrganizationId, x.CreatedAt });
+            e.HasIndex(x => new { x.Status, x.PublishedAt });
+        });
+        builder.Entity<JobRequirement>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Text).HasMaxLength(JobRules.MaxRequirementText).IsRequired();
+            e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.JobId);
+            e.HasIndex(x => x.OrganizationId);
+        });
+        builder.Entity<JobStatusHistory>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.From).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.To).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Reason).HasMaxLength(JobRules.MaxReason);
+            e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.JobId, x.At });
+            e.HasIndex(x => x.OrganizationId);
+        });
+        builder.Entity<JobFavorite>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CandidateUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.CandidateUserId, x.JobId }).IsUnique();
+            e.HasIndex(x => x.JobId);
         });
 
         foreach (var entityType in builder.Model.GetEntityTypes().Where(t => typeof(ITenantEntity).IsAssignableFrom(t.ClrType)))

@@ -7,7 +7,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M0 Foundation | PASS (2026-11-30) | solução builda; testes de arquitetura passam; compose válido; CI inicial; ADRs; docs |
 | M1 Identity & Orgs | PASS com ressalvas (2026-11-30) | registro/login JWT + refresh; memberships; roles; isolamento por tenant com teste adversarial |
 | M2 Candidate Profiles | PASS com ressalvas (2026-11-30) | CRUD de perfil; upload validado; privacidade |
-| M3 Jobs | pendente | máquina de estados da vaga; busca/filtros |
+| M3 Jobs | PASS com ressalvas (2026-11-30) | máquina de estados da vaga; busca/filtros |
 | M4 Applications | pendente | sem duplicidade (índice único); concorrência; desistência |
 | M5 Pipeline | pendente | transições validadas; histórico; audit |
 | M6 Assessments | pendente | questionários versionados |
@@ -51,3 +51,13 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
   - Migration inclui coluna de sistema xmin: confirmar em banco real antes do deploy.
   - Rate limits em memória/single-instance; testes usam 1 IP (isolamento entre IPs não exercitado).
   - Testes de symlink do storage: SKIP neste ambiente (rodar no CI Linux).
+
+## Evidência M3
+- `dotnet build`: 0 avisos, 0 erros. `dotnet test`: Architecture 9/9, Unit 272 passed + 2 skipped (symlink), Integration 195/195 (PostgreSQL real; rodada 2x). PASS.
+- Segurança: revisão de desenho (`M3_DESIGN_REVIEW.md`: 2 BLOCKER + 7 IMPORTANT, tratados na spec), QA adversarial independente (`QA_REPORT.md` M3: ADV-001/002 corrigidos), revisão de código (`M3_CODE_REVIEW.md`: 0 BLOCKER, 3 IMPORTANT corrigidos: Vary/CORS, middleware pré-limiter, xmin/ETag) com regressões escritas por agente independente do implementador.
+- Ressalvas abertas (NÃO declaradas como cobertas):
+  - Sem nova revisão independente do diff FINAL de correção da rodada 2; a cobertura é pelos testes de regressão (I1, I2, I3, O1, O3).
+  - O2 parcial: COUNT(*) + ILIKE '%..%' sem índice textual (custo da busca pública); CommandTimeout aplicado. Avaliar índice trigram/tsvector no M9.
+  - O4: microjanela TOCTOU pós-ActorAllowed e FK de OrganizationId em tabelas filhas; O6: rejeição consome 2 permissões do GlobalLimiter encadeado (documentado). Rate limit em memória/single-instance.
+  - Heurística de termos sensíveis: falsos positivos conhecidos (ex.: "pessoas com deficiência" é rejeitado, o que impede vagas afirmativas PCD). Decisão de produto em aberto. "race condition/engineer" foi liberado por lookahead.
+  - Caminhos anônimos não casados fora de /api/jobs/{id} seguem a fallback policy (401).

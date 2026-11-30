@@ -114,10 +114,15 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
 });
 builder.Services.AddScoped<IAuthorizationHandler, OrganizationMemberHandler>();
 builder.Services.AddScoped<IAuthorizationHandler, OrganizationAdminHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, OrganizationRouteHandler>();
+builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler, OrganizationNotFoundResultHandler>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.PublicJobQueries>();
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
     .AddPolicy("OrganizationMember", policy => policy.Requirements.Add(new OrganizationMemberRequirement()))
-    .AddPolicy("OrganizationAdmin", policy => policy.Requirements.Add(new OrganizationAdminRequirement()));
+    .AddPolicy("OrganizationAdmin", policy => policy.Requirements.Add(new OrganizationAdminRequirement()))
+    .AddPolicy("OrganizationRouteMember", policy => policy.RequireAuthenticatedUser().Requirements.Add(new OrganizationRouteRequirement(adminOnly: false)))
+    .AddPolicy("OrganizationRouteAdmin", policy => policy.RequireAuthenticatedUser().Requirements.Add(new OrganizationRouteRequirement(adminOnly: true)));
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -151,7 +156,12 @@ builder.Services.AddRateLimiter(options =>
     var candidateDeletionCancelIp = AddUserOrIpPolicy(options, "candidate-deletion-cancel", 3, 10, TimeSpan.FromDays(1));
     var candidateDownloadIp = AddUserOrIpPolicy(options, "candidate-download", 60, 180, TimeSpan.FromHours(1));
     var candidateWriteIp = AddUserOrIpPolicy(options, "candidate-write", 120, 360, TimeSpan.FromMinutes(1));
-    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(sessionWriteIpLimiter, meIpLimiter,
+    // M3 policies. Public endpoints are limited per IP; management and favorites per user with a chained per-IP ceiling.
+    AddPolicy(options, "job-public-search", 60, TimeSpan.FromMinutes(1));
+    AddPolicy(options, "job-public-detail", 120, TimeSpan.FromMinutes(1));
+    var jobWriteIp = AddUserOrIpPolicy(options, "job-write", 120, 360, TimeSpan.FromMinutes(1));
+    var favoritesIp = AddUserOrIpPolicy(options, "favorites-write", 60, 180, TimeSpan.FromMinutes(1));
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
         candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));
     AddPolicy(options, "membership-write", 30, TimeSpan.FromMinutes(1));
@@ -173,8 +183,19 @@ app.Use(async (context, next) =>
     {
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
-        if (context.Request.Path.StartsWithSegments("/api/auth") || context.Request.Path.StartsWithSegments("/api/candidates"))
+        if (context.Request.Path.StartsWithSegments("/api/auth") || context.Request.Path.StartsWithSegments("/api/candidates")
+            || context.Request.Path.StartsWithSegments("/api/organizations"))
             context.Response.Headers.CacheControl = "no-store";
+        // Public job endpoints: only an anonymous 200 explicitly marked by the action may be cached publicly.
+        // Everything else (400, 404, 429, 401, model-binding errors, authenticated callers) is forced to no-store here,
+        // independent of what individual actions did.
+        if (context.Request.Path.StartsWithSegments("/api/jobs"))
+        {
+            var cacheable = context.Response.StatusCode == StatusCodes.Status200OK
+                && !context.Request.Headers.ContainsKey("Authorization")
+                && context.Items.ContainsKey(TalentFlow.Api.Controllers.PublicJobsController.PublicCacheKey);
+            if (!cacheable) context.Response.Headers.CacheControl = "no-store";
+        }
         return Task.CompletedTask;
     });
     await next();

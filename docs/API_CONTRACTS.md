@@ -106,3 +106,68 @@ Per-user limits plus a chained per-IP ceiling, selected by endpoint policy metad
 | `candidate-write` | profile `PUT`, child `POST/PUT/DELETE`, resume `DELETE`, `set-current` | 120/minute | 360/minute |
 
 M1 authentication limits are unchanged.
+
+# M3 API contracts: jobs
+
+## Job management: `/api/organizations/{orgId}/jobs`
+
+Requires a bearer token, `X-Organization-Id` equal to `{orgId}`, an **active organization** and an **active membership**. Authorization is declarative (`OrganizationRouteMember`; `OrganizationRouteAdmin` for archive). Any denial returns the same `404` Problem Details: not a member, other organization, header missing or different from the route, inactive organization, and a Recruiter calling `/archive`. All management responses carry `Cache-Control: no-store`. Request bodies are explicit DTOs: `organizationId`, `createdByUserId`, `status` and system dates are never read from the body.
+
+| Method and route | Request | Success | Notes |
+|---|---|---|---|
+| `GET /jobs` | query `page`, `pageSize` (≤50), `status` | `200 { items, page, pageSize, total }` | Organization's jobs only. |
+| `POST /jobs` | `{ title, description, location, workMode, employmentType, seniority, salaryMin?, salaryMax?, currency?, showSalary, closesAt? }` | `201` job + `ETag` | Creates a `Draft`. At most **200 non-archived jobs per organization** (`409`, serialised under the organization lock). |
+| `GET /jobs/{id}` | — | `200` job + requirements + `ETag` | Other organization's id → `404`. |
+| `PUT /jobs/{id}` | job body | `200` job + new `ETag` | Requires `If-Match`. `Draft`/`Paused`: all fields. `Published`: only `description` and `closesAt` (a different structural value → `409`). `Closed`/`Archived` → `409`. |
+| `POST /jobs/{id}/publish` | `{ reason? }` | `200` job | `Draft`/`Paused` → `Published`. Needs title, description, location, ≥1 requirement and a future `closesAt` if set (else `400`). |
+| `POST /jobs/{id}/resume` | `{ reason? }` | `200` job | Alias of publish for a `Paused` job (same checks). |
+| `POST /jobs/{id}/pause` | `{ reason? }` | `200` job | `Published` → `Paused`. |
+| `POST /jobs/{id}/close` | `{ reason? }` | `200` job | `Published`/`Paused` → `Closed`. |
+| `POST /jobs/{id}/archive` | `{ reason? }` | `200` job | `Draft`/`Closed` → `Archived` (terminal). **OrganizationAdmin only**; a Recruiter receives `404` and nothing changes. |
+| `GET /jobs/{id}/history` | query `page`, `pageSize` (≤50) | `200` paged `{ from, to, byUserId, at, reason }` | History is never deleted. |
+| `GET /jobs/{id}/requirements` | — | `200` array | |
+| `POST /jobs/{id}/requirements` | `{ kind, text, isRequired, minYears? }` | `201` requirement | At most 30 per job; only while the job is `Draft` or `Paused` (else `409`). |
+| `PUT /jobs/{id}/requirements/{requirementId}` | same body | `200` | Same status rule. Requirement ids are always resolved together with the job id. |
+| `DELETE /jobs/{id}/requirements/{requirementId}` | — | `204` | Same status rule. Publishing or resuming still needs ≥1 requirement. |
+
+- **No `DELETE /jobs/{id}`:** jobs are never removed; the end of life is `Archived`. The route answers `404`/`405`.
+- **Concurrency:** every mutation (edit, requirement change, transition) requires `If-Match` with the job `ETag` (database `xmin`): missing → `428`, stale or malformed → `412`. Each mutation runs in a transaction with `SELECT … FOR UPDATE` on the job, re-checks the active organization and the actor's active membership, and writes the status history in the same transaction. Two simultaneous transitions: one wins, the other gets `409`/`412`.
+- **State machine** (single source in the Domain): `Draft → Published | Archived`; `Published → Paused | Closed`; `Paused → Published | Closed`; `Closed → Archived`; `Archived` terminal. Any other transition → `409`.
+- **Limits:** `title` ≤120, `description` ≤10 000, `location` ≤120, requirement `text` ≤300, `reason` ≤300, requirements ≤30, `minYears` 0–60. Enums are accepted by name only (`workMode`: OnSite|Hybrid|Remote; `employmentType`: FullTime|PartTime|Contract|Temporary|Internship|Freelance; `seniority`: Intern|Junior|Mid|Senior|Lead|Director; `kind`: Skill|Experience|Education|Language|Other).
+- **Salary:** `salaryMin`/`salaryMax` ≥0, ≤10 000 000, min ≤ max; `currency` required with an amount and one of `BRL USD EUR GBP CAD AUD MXN ARS CLP COP CHF JPY`; `showSalary=true` requires a range. The salary is hidden publicly unless `showSalary`.
+- **Text rules:** plain text, no control or bidi characters. `description` and requirement `text` are rejected with `400` (no echo of the text) when they match the sensitive-attribute term list (see `SECURITY.md`).
+- Validation errors are `400` with field names and generic messages only.
+
+## Public jobs (anonymous)
+
+Anonymous on purpose: only these two routes. Only jobs that are `Published`, not expired (`closesAt` null or in the future) and whose organization is active are visible. Anything else (draft, paused, closed, archived, expired, inactive organization, unknown id) gives the same `404`.
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET /api/jobs` | `200 { items, page, pageSize, total }` | Query: `page` (default 1), `pageSize` (default 20, ≤50, and `page × pageSize ≤ 1000` else `400`), `q` (≤100 chars, matches title/description), `location`, `workMode`, `employmentType`, `seniority`, `salaryMin`, `salaryMax`, `organizationSlug`, `sort` (`publishedAt` default, or `title`), `dir` (`asc`/`desc`). There is no salary sort. Salary filters only consider jobs with `showSalary=true`. `%`, `_` and `\` in text are escaped. |
+| `GET /api/jobs/{id}` | `200` job detail | Includes requirements. A malformed id returns the same uniform `404` as an unknown job (`no-store`). |
+
+- **Public DTO (allow-list):** `id, title, location, workMode, employmentType, seniority, publishedAt, closesAt, organization { name, slug }`, `description` and `requirements` on detail, and `salary { min, max, currency }`, which is `null` unless `showSalary` is true (there is no `salaryVisible` field). Never `organizationId`, `createdByUserId`, internal `status`, history or user ids.
+- **Cache:** `Cache-Control: public, max-age=30` only on anonymous `200` responses; requests carrying credentials and every non-200 get `no-store`.
+- **Rate limits** (per IP, selected by endpoint policy metadata, not by path): list `job-public-search` 60/minute, detail `job-public-detail` 120/minute; `429` `application/problem+json` with `Retry-After`.
+
+## Favorites: `/api/candidates/me/favorites`
+
+Role `Candidate`; owner resolved from the token only; `Cache-Control: no-store`.
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET /api/candidates/me/favorites` | `200` array | Currently public jobs as public list items plus `favoritedAt`; favorites whose job is no longer public return only `{ jobId, available: false }` (no title or data). |
+| `PUT /api/candidates/me/favorites/{jobId}` | `204` | Idempotent. A job that is not currently public → `404`. Maximum **200** favorites per candidate (`409`), serialised under the user's row lock. |
+| `DELETE /api/candidates/me/favorites/{jobId}` | `204` | Idempotent, also when the job no longer exists or was never favorited. |
+
+## M3 rate limits
+
+| Policy | Applies to | Per user | Per IP |
+|---|---|---|---|
+| `job-public-search` | `GET /api/jobs` | — | 60/minute |
+| `job-public-detail` | `GET /api/jobs/{id}` | — | 120/minute |
+| `job-write` | management mutations | 120/minute | 360/minute |
+| `favorites-write` | favorites `PUT`/`DELETE` | 60/minute | 180/minute |
+
+In-process and single-instance, like M1 and M2. M1 and M2 limits are unchanged.
