@@ -6,3 +6,5 @@
 - Testcontainers funciona via dotnet do Windows + Docker Desktop (npipe); xunit aqui é v2 (IAsyncLifetime retorna Task).
 - Testes de arquitetura leem ProjectReference do csproj (assembly refs não servem: o compilador descarta refs não usadas).
 - `.env` local (gitignored) tem a senha do Postgres do compose.
+- Codex (Security QA/QA/Backend) às vezes devolve uma recusa espúria ("sistemas de votação") DEPOIS de concluir o trabalho; sempre verificar o artefato em disco, não a mensagem do chat. Reenviar com contexto explícito funciona.
+- M1: decisões de segurança vinculantes em docs/M1_SPEC.md (seção pós-revisão). Org roles só via Membership; refresh token no corpo JSON; consumo atômico de refresh.
