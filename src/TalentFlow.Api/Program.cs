@@ -55,6 +55,21 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
 }).AddRoles<IdentityRole<Guid>>().AddSignInManager().AddEntityFrameworkStores<ApplicationDbContext>();
 
 builder.Services.AddScoped<AuthService>();
+builder.Services.AddSingleton<TalentFlow.Application.Candidates.IFileStorage>(_ =>
+{
+    var root = builder.Configuration["Storage:Root"];
+    if (string.IsNullOrWhiteSpace(root))
+    {
+        // Only Development and Testing may fall back to a default; Production, Staging and any other environment must configure it.
+        if (builder.Environment.IsEnvironment("Testing"))
+            root = Path.Combine(Path.GetTempPath(), "talentflow-test-storage");
+        else if (builder.Environment.IsDevelopment())
+            root = Path.Combine(builder.Environment.ContentRootPath, ".storage");
+        else
+            throw new InvalidOperationException("Configure Storage:Root with a private directory outside any static files folder.");
+    }
+    return new TalentFlow.Infrastructure.Storage.LocalFileStorage(root);
+});
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
@@ -129,7 +144,15 @@ builder.Services.AddRateLimiter(options =>
     AddPolicy(options, "auth-refresh", 20, TimeSpan.FromMinutes(1));
     var sessionWriteIpLimiter = AddUserOrIpPolicy(options, "auth-session-write", 20, 60, TimeSpan.FromMinutes(1));
     var meIpLimiter = AddUserOrIpPolicy(options, "auth-me", 60, 120, TimeSpan.FromMinutes(1));
-    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(sessionWriteIpLimiter, meIpLimiter);
+    // M2 candidate policies: per user + chained per-IP ceiling. Selection is by endpoint policy metadata, never by path.
+    var candidateUploadIp = AddUserOrIpPolicy(options, "candidate-upload", 10, 30, TimeSpan.FromHours(1));
+    var candidateExportIp = AddUserOrIpPolicy(options, "candidate-export", 3, 10, TimeSpan.FromHours(1));
+    var candidateDeletionIp = AddUserOrIpPolicy(options, "candidate-deletion", 3, 10, TimeSpan.FromDays(1));
+    var candidateDeletionCancelIp = AddUserOrIpPolicy(options, "candidate-deletion-cancel", 3, 10, TimeSpan.FromDays(1));
+    var candidateDownloadIp = AddUserOrIpPolicy(options, "candidate-download", 60, 180, TimeSpan.FromHours(1));
+    var candidateWriteIp = AddUserOrIpPolicy(options, "candidate-write", 120, 360, TimeSpan.FromMinutes(1));
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(sessionWriteIpLimiter, meIpLimiter,
+        candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));
     AddPolicy(options, "membership-write", 30, TimeSpan.FromMinutes(1));
 });
@@ -150,7 +173,8 @@ app.Use(async (context, next) =>
     {
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
-        if (context.Request.Path.StartsWithSegments("/api/auth")) context.Response.Headers.CacheControl = "no-store";
+        if (context.Request.Path.StartsWithSegments("/api/auth") || context.Request.Path.StartsWithSegments("/api/candidates"))
+            context.Response.Headers.CacheControl = "no-store";
         return Task.CompletedTask;
     });
     await next();

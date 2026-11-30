@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using TalentFlow.Domain;
+using TalentFlow.Domain.Candidates;
 using TalentFlow.Infrastructure.Identity;
 
 namespace TalentFlow.Infrastructure.Persistence;
@@ -14,6 +15,15 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     public DbSet<Membership> Memberships => Set<Membership>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
+    public DbSet<CandidateProfile> CandidateProfiles => Set<CandidateProfile>();
+    public DbSet<Education> Educations => Set<Education>();
+    public DbSet<WorkExperience> WorkExperiences => Set<WorkExperience>();
+    public DbSet<Certification> Certifications => Set<Certification>();
+    public DbSet<Skill> Skills => Set<Skill>();
+    public DbSet<LanguageProficiency> LanguageProficiencies => Set<LanguageProficiency>();
+    public DbSet<ProfessionalLink> ProfessionalLinks => Set<ProfessionalLink>();
+    public DbSet<ResumeFile> ResumeFiles => Set<ResumeFile>();
+    public DbSet<DataRequest> DataRequests => Set<DataRequest>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -60,6 +70,101 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.Property(x => x.TargetId).HasMaxLength(100);
             e.Property(x => x.Ip).HasMaxLength(64);
             e.HasIndex(x => x.At);
+        });
+
+
+        // M2 candidate profiles: global (NOT tenant scoped), reached only through the owner's profile id resolved from the token.
+        builder.Entity<CandidateProfile>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.FullName).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Headline).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Summary).HasMaxLength(3000).IsRequired();
+            e.Property(x => x.Phone).HasMaxLength(30);
+            e.Property(x => x.City).HasMaxLength(100);
+            e.Property(x => x.State).HasMaxLength(100);
+            e.Property(x => x.Country).HasMaxLength(100);
+            e.Property(x => x.Visibility).HasConversion<string>().HasMaxLength(40);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.UserId).IsUnique();
+        });
+        builder.Entity<Education>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Institution).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Degree).HasMaxLength(200).IsRequired();
+            e.Property(x => x.FieldOfStudy).HasMaxLength(200);
+            e.Property(x => x.Description).HasMaxLength(2000);
+            e.HasOne<CandidateProfile>().WithMany().HasForeignKey(x => x.CandidateProfileId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.CandidateProfileId);
+        });
+        builder.Entity<WorkExperience>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Company).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Location).HasMaxLength(100);
+            e.Property(x => x.Description).HasMaxLength(2000);
+            e.HasOne<CandidateProfile>().WithMany().HasForeignKey(x => x.CandidateProfileId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.CandidateProfileId);
+        });
+        builder.Entity<Certification>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Name).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Issuer).HasMaxLength(200).IsRequired();
+            e.Property(x => x.CredentialUrl).HasMaxLength(TextRules.MaxUrlLength);
+            e.HasOne<CandidateProfile>().WithMany().HasForeignKey(x => x.CandidateProfileId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.CandidateProfileId);
+        });
+        builder.Entity<Skill>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Name).HasMaxLength(80).IsRequired();
+            e.Property(x => x.NormalizedName).HasMaxLength(80).IsRequired();
+            e.HasOne<CandidateProfile>().WithMany().HasForeignKey(x => x.CandidateProfileId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.CandidateProfileId, x.NormalizedName }).IsUnique();
+        });
+        builder.Entity<LanguageProficiency>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Language).HasMaxLength(80).IsRequired();
+            e.Property(x => x.NormalizedLanguage).HasMaxLength(80).IsRequired();
+            e.Property(x => x.Level).HasConversion<string>().HasMaxLength(40);
+            e.HasOne<CandidateProfile>().WithMany().HasForeignKey(x => x.CandidateProfileId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.CandidateProfileId, x.NormalizedLanguage }).IsUnique();
+        });
+        builder.Entity<ProfessionalLink>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Url).HasMaxLength(TextRules.MaxUrlLength).IsRequired();
+            e.Property(x => x.Type).HasConversion<string>().HasMaxLength(40);
+            e.HasOne<CandidateProfile>().WithMany().HasForeignKey(x => x.CandidateProfileId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.CandidateProfileId);
+        });
+        builder.Entity<ResumeFile>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.OriginalFileName).HasMaxLength(TextRules.MaxFileNameLength).IsRequired();
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Sha256).HasMaxLength(64).IsRequired();
+            e.Ignore(x => x.ContentType);
+            e.Ignore(x => x.DownloadFileName);
+            e.HasOne<CandidateProfile>().WithMany().HasForeignKey(x => x.CandidateProfileId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.StorageKey).IsUnique();
+            e.HasIndex(x => x.CandidateProfileId);
+            e.HasIndex(x => x.CandidateProfileId).IsUnique().HasFilter("\"IsCurrent\" = TRUE AND \"DeletedAt\" IS NULL").HasDatabaseName("IX_ResumeFiles_OneCurrentPerProfile");
+            e.HasQueryFilter(x => x.DeletedAt == null); // soft-deleted resumes are invisible everywhere
+        });
+        builder.Entity<DataRequest>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.UserId, x.Type });
+            e.HasIndex(x => x.UserId).IsUnique().HasFilter("\"Type\" = 'Deletion' AND \"Status\" = 'Pending'").HasDatabaseName("IX_DataRequests_OnePendingDeletionPerUser");
         });
 
         foreach (var entityType in builder.Model.GetEntityTypes().Where(t => typeof(ITenantEntity).IsAssignableFrom(t.ClrType)))

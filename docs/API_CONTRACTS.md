@@ -30,3 +30,79 @@ All error responses use `application/problem+json`. Endpoints require a valid be
 - `GET /health/live` is an anonymous process liveness check.
 - `GET /health/ready` is an anonymous PostgreSQL readiness check and returns no component details.
 - Rate-limit rejection is `429` Problem Details with a generic message.
+
+# M2 API contracts — candidate profiles
+
+Status: implemented, awaiting security review and QA (not PASS). Field names are camelCase JSON.
+
+## Cross-cutting rules for `/api/candidates/**`
+
+- **Who:** authenticated users with the global `Candidate` role only. `PlatformAdmin` has no `Candidate` role and receives `403`; there is no staff or admin access to candidate data. No token → `401`.
+- **Ownership:** every route is under `/api/candidates/me/...` and resolves the profile only from the token subject. No route accepts a `candidateId`, `userId` or `profileId`; such fields in a body are ignored (explicit DTOs). A child resource id or resume id that belongs to another candidate, is unknown, or (for resumes) is soft-deleted returns the same uniform `404` `application/problem+json`.
+- **No profile yet:** `GET /profile` and every child/resume route return `404` until the caller creates the profile with `PUT /profile`.
+- **Caching:** every response under `/api/candidates/**` carries `Cache-Control: no-store`, plus the global `X-Content-Type-Options: nosniff`.
+- **Errors:** `application/problem+json`. Validation failures are `400` `ValidationProblemDetails` listing field names and generic messages; submitted values (including `password`) are never echoed. Storage, ZIP, XML and database exception text never appears in responses.
+- **Plain text only:** free-text fields are stored as plain text (no HTML sanitising or stripping server-side). Control characters (except `\n \r \t` in multiline fields) and bidirectional override characters are rejected. **Clients must escape on output and must never render these values as raw HTML** (for example no `[innerHTML]`).
+- **Links:** only absolute `http`/`https` URLs, at most 2048 characters, no user info, no whitespace or control characters. The server never requests these URLs.
+- **Dates:** `YYYY-MM-DD`. Start dates and end dates cannot be in the future and an end date cannot precede its start date; a null end date means "in progress/current".
+
+## Profile
+
+| Method and route | Request | Success | Notes |
+|---|---|---|---|
+| `GET /api/candidates/me/profile` | — | `200` profile + `ETag: "<version>"` | `404` if not created yet. |
+| `PUT /api/candidates/me/profile` | `{ fullName, headline?, summary?, phone?, city?, state?, country?, visibility }` | `201` (created) or `200` (updated), both with the new `ETag` | No profile yet: creates it, `If-Match` not required (a creation race returns `409`). Profile exists: `If-Match` is **required** — missing → `428`; stale or malformed → `412`. Of two simultaneous edits with the same `If-Match`, one gets `200` and the other `412`. |
+
+Profile fields and limits: `fullName` required, ≤200; `headline` ≤200; `summary` ≤3000 (multiline); `phone` ≤30 (digits, `+ - ( ) .` and spaces); `city`, `state`, `country` ≤100; `visibility` is `Private` (default) or `VisibleToApplied`. In M2 visibility is only stored and shown to the owner; recruiter-facing enforcement is an M4 rule (see `DOMAIN_RULES.md`). Date of birth, gender, race, photo, marital status, disability and religion are deliberately not collected.
+
+## Child collections
+
+Each collection offers `GET .../{collection}` (`200` array), `POST` (`201` item), `PUT .../{id}` (`200` item) and `DELETE .../{id}` (`204`). Without a profile or for a foreign/unknown id → `404`. Limits are enforced inside a transaction that locks the profile row; exceeding one returns `409` (Problem Details) and concurrent requests cannot exceed it.
+
+| Route | Fields (required marked `*`) | Max items |
+|---|---|---|
+| `/api/candidates/me/education` | `institution*` ≤200, `degree*` ≤200, `fieldOfStudy` ≤200, `startDate*`, `endDate?`, `description` ≤2000 | 20 |
+| `/api/candidates/me/experiences` | `company*` ≤200, `title*` ≤200, `location` ≤100, `startDate*`, `endDate?` (null = current), `description` ≤2000 | 30 |
+| `/api/candidates/me/certifications` | `name*` ≤200, `issuer*` ≤200, `issuedOn*`, `expiresOn?` (not before `issuedOn`), `credentialUrl?` (http/https) | 30 |
+| `/api/candidates/me/skills` | `name*` ≤80; unique per profile ignoring case and repeated whitespace (duplicate → `409`) | 50 |
+| `/api/candidates/me/languages` | `language*` ≤80 (unique per profile, case-insensitive), `level*` = `Basic｜Intermediate｜Advanced｜Fluent｜Native` | 15 |
+| `/api/candidates/me/links` | `type*` = `LinkedIn｜GitHub｜Portfolio｜Website｜Other`, `url*` | 10 |
+
+Responses include the item `id`. Clients cannot set `id`, `candidateProfileId` or any server field.
+
+## Resumes
+
+| Method and route | Request | Success | Notes |
+|---|---|---|---|
+| `POST /api/candidates/me/resumes` | `multipart/form-data` with one file part | `201 { id, originalFileName, contentType, sizeBytes, sha256, uploadedAt, isCurrent }` | Max 5 MB file (request limit 5 MB + 64 KB; larger → `413`; invalid content → `400`; empty → `400`). Allowed: PDF and DOCX only, detected by content (magic bytes and structure); the uploaded `Content-Type` and extension are ignored. Max 5 active resumes → `409`. The first resume becomes current. No profile → `404`. |
+| `GET /api/candidates/me/resumes` | — | `200` array of the same metadata | Active resumes only; never includes the storage key. |
+| `GET /api/candidates/me/resumes/{id}/download` | — | `200` file bytes | Owner only. Headers: `Content-Type: application/pdf` or `application/vnd.openxmlformats-officedocument.wordprocessingml.document` (from detected content), `Content-Disposition: attachment; filename="resume-{id}.pdf｜docx"` (fixed name, never the original), `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: no-store`. |
+| `DELETE /api/candidates/me/resumes/{id}` | — | `204` | Soft-deletes (`DeletedAt`) and removes the binary after commit. A second delete, download or set-current → `404`. |
+| `POST /api/candidates/me/resumes/{id}/set-current` | empty | `200` metadata | Exactly one current resume per profile (database-enforced); serialised with the profile lock. |
+
+`originalFileName` is display-only: separators, control and bidi characters removed, ≤100 characters. Uploaded files are not malware scanned (see `SECURITY.md`).
+
+## Privacy: export and deletion
+
+Both routes require the account `password` in the body and validate it with lockout enabled; a wrong password counts toward account lockout.
+
+| Method and route | Request | Success | Notes |
+|---|---|---|---|
+| `POST /api/candidates/me/data-export` | `{ password }` | `200` JSON (`no-store`) | Allow-list DTO with the caller's profile, active children and metadata of active resumes only (no bytes, storage keys, removed resumes, hashes of credentials or other users' data). Wrong/missing password → generic `401`, nothing recorded as exported. Audited. |
+| `POST /api/candidates/me/deletion-request` | `{ password }` | `201 { id, status: "Pending", requestedAt, scheduledFor }` first time; `200` same body when a pending request already exists | Idempotent: at most one pending deletion request per user (database-enforced). `scheduledFor` = now + 14 days. Wrong password → generic `401`, no request is created. M2 **does not delete or anonymise anything and does not revoke sessions**; the profile stays editable. Execution is planned for M8. |
+| `DELETE /api/candidates/me/deletion-request` | — | `204` | Cancels the pending request; `404` if there is none. |
+
+## M2 rate limits
+
+Per-user limits plus a chained per-IP ceiling, selected by endpoint policy metadata (so trailing slashes or path casing cannot bypass them). Exceeding any limit returns `429` `application/problem+json` with `Retry-After`. In-process and single-instance, like M1.
+
+| Policy | Applies to | Per user | Per IP |
+|---|---|---|---|
+| `candidate-upload` | `POST /resumes` | 10/hour | 30/hour |
+| `candidate-export` | `POST /data-export` | 3/hour | 10/hour |
+| `candidate-deletion` | `POST` deletion-request | 3/day | 10/day |
+| `candidate-deletion-cancel` | `DELETE` deletion-request (cancel). Separate counter with the same limits, so cancelling a request never consumes the quota of creating one | 3/day | 10/day |
+| `candidate-download` | `GET /resumes/{id}/download` | 60/hour | 180/hour |
+| `candidate-write` | profile `PUT`, child `POST/PUT/DELETE`, resume `DELETE`, `set-current` | 120/minute | 360/minute |
+
+M1 authentication limits are unchanged.
