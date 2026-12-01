@@ -36,3 +36,17 @@ Ordem global estendida: `advisory(user) → Organizations → Job → Applicatio
 - Outbox: atomicidade (rollback do evento não deixa notificação), dedupe, `Sent` imutável, reentrega sem duplicar, conteúdo sem texto livre.
 - Convite: token de uso único/expirado/revogado, e-mail divergente, sem enumeração, escalada de role (Admin só por Admin), hash apenas em banco.
 - Nenhum efeito automático por entrevista/avaliação; candidato nunca vê nota/avaliação/entrevistadores além do permitido.
+
+---
+
+## Decisões vinculantes pós-revisão (docs/security/M7_DESIGN_REVIEW.md; em conflito com o texto acima, ESTA seção vence)
+
+**Aceitos integralmente: B1–B4, I1–I7, O1–O4 e as seções "Lacunas de modelo" e "Conflitos com M1–M6" da revisão** (cada "Correção concreta" e "Teste de regressão" da revisão é requisito). Decisões que a revisão deixou ao dono:
+
+1. **Convite — role:** Opção A. O convite cria apenas `Recruiter` (`role = OrganizationAdmin` → 400); promoção a Admin só depois do aceite, via `PATCH .../members/{id}` existente.
+2. **Convite — entrega do token:** `OrganizationInvitation` guarda só `TokenHash = SHA-256(token 32 bytes, Base64Url)`. Entrega por `IInvitationDelivery` chamada APÓS o commit, fora do outbox persistido; o token bruto NUNCA vai em `Notification`, `AuditEvent`, log nem resposta HTTP. `Testing`: fake em memória captura `(email, rawToken)`. `Development`: grava o link de aceite no console APENAS quando o ambiente é `Development` (allowlist, como o scanner do M4), para permitir teste manual; `Staging/Production` sem provedor real configurado => o app não inicia com convites habilitados (fail-closed) até o M9.
+3. **Aceite:** usuário autenticado e ativo cujo `NormalizedEmail` == `invitation.NormalizedEmail` (não existe `EmailConfirmed` em M1–M6; risco residual registrado em SECURITY.md até o M9). Resposta de criação idêntica exista ou não conta; erros do aceite uniformes.
+4. **`POST /members` removido** (fecha o risco I4 do M1). Migrar `AdversarialHarness.AddMemberAsync` e os testes que o chamam para convite + aceite via fake, mais teste explícito de que a rota antiga não é mais aceita; atualizar API_CONTRACTS.md e SECURITY.md.
+5. **Conflito de horário (B3):** tabela `InterviewSlot` (InterviewId, OrganizationId, UserId, Kind {Candidate, Participant}, Slot tstzrange `[)`, IsActive) com `EXCLUDE USING gist ("OrganizationId" WITH =, "UserId" WITH =, "Slot" WITH &&) WHERE ("IsActive")`; escopo POR ORGANIZAÇÃO (sem oráculo cross-tenant); `btree_gist` na migration; SQLSTATE `23P01` => 409 `interview_conflict` genérico; todo cancelamento/recusa/conclusão/reagendamento libera os slots na mesma transação.
+6. **Ordem global de locks (B4):** `Organizations → advisory(user) → Job → Application → Questionnaire → Version → Assignment → Interview → InterviewSlot → Notification`; criar/reagendar entrevista: `Organizations FOR SHARE` primeiro; confirmar/recusar: Job SHARE → Application UPDATE → Interview UPDATE; Reject/Hire/Withdraw chamam `CancelOpenInterviewsAsync` na mesma transação. Atualizar SECURITY.md (inclusive a exceção exata de `AspNetUsers`).
+7. **Tenant (B1):** 5ª entrada da allowlist de `IgnoreQueryFilters`: uma única classe `CandidateInterviewQueries` (entrevistas do candidato + notificações do próprio usuário + job de expiração/outbox set-based) com teste em `LayerDependencyTests`; aceite de convite por método próprio sem tenant, em classe dedicada também na allowlist; `Cache-Control: no-store` estendido às novas rotas globais (`/api/invitations`, `/api/notifications`, `/api/candidates/me/interviews`).
