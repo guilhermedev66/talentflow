@@ -46,9 +46,12 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
 
     [HttpGet, EnableRateLimiting("application-read-recruiter")]
     public async Task<IActionResult> List(Guid jobId, [FromQuery] string? status, [FromQuery] DateTimeOffset? from, [FromQuery] DateTimeOffset? to,
-        CancellationToken ct, [FromQuery] int page = 1, [FromQuery] int pageSize = 20)
+        CancellationToken ct, [FromQuery] int page = 1, [FromQuery] int pageSize = 20, [FromQuery] string? sort = null, [FromQuery] string? minScore = null)
     {
         if (!await JobExistsAsync(jobId, ct)) return Missing();
+        // The order is fixed (application date). Anything about scores or assessments (or any other sort key) is refused.
+        if (sort is not null && !string.Equals(sort, "appliedAt", StringComparison.OrdinalIgnoreCase)) return Invalid("sort", "sort is invalid.");
+        if (minScore is not null) return Invalid("minScore", "minScore is not supported.");
         if (page < 1) return Invalid("page", "page must be at least 1.");
         if (pageSize is < 1 or > MaxPageSize) return Invalid("pageSize", $"pageSize must be between 1 and {MaxPageSize}.");
         if ((long)page * pageSize > MaxDepth) return Invalid("page", "Requested page is too deep.");
@@ -62,7 +65,8 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
         if (from is not null && to is not null && from > to) return Invalid("from", "from cannot be after to.");
 
         db.Database.SetCommandTimeout(TimeSpan.FromSeconds(5));
-        var query = db.Applications.AsNoTracking().Where(a => a.JobId == jobId);
+        var actor = UserId();
+        var query = db.Applications.AsNoTracking().Where(a => a.JobId == jobId && a.CandidateUserId != actor);   // never the caller's own application
         if (statusFilter is { } s) query = query.Where(a => a.Status == s);
         if (from is { } f) query = query.Where(a => a.AppliedAt >= f);
         if (to is { } t) query = query.Where(a => a.AppliedAt <= t);

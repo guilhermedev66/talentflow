@@ -48,7 +48,7 @@ public sealed class QuestionnaireService(ApplicationDbContext db, TimeProvider t
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (!await ActorIsMemberAsync(orgId, actor, ct)) return new(QuestionnaireOutcome.NotFound);
         var questionnaire = await LockQuestionnaireAsync(orgId, questionnaireId, ct);
-        if (questionnaire is null) return new(QuestionnaireOutcome.NotFound);
+        if (questionnaire is null || !await ActorAllowedAsync(orgId, actor, adminOnly: false, ct)) return new(QuestionnaireOutcome.NotFound);
         if (questionnaire.ArchivedAt is not null) return new(QuestionnaireOutcome.Archived);
         var versions = await db.QuestionnaireVersions.AsNoTracking().Where(v => v.QuestionnaireId == questionnaireId).OrderBy(v => v.Number).ToListAsync(ct);
         if (versions.Any(v => v.Status == QuestionnaireVersionStatus.Draft)) return new(QuestionnaireOutcome.DraftExists);
@@ -69,17 +69,18 @@ public sealed class QuestionnaireService(ApplicationDbContext db, TimeProvider t
 
     /// <summary>Replaces title, time limit and the complete content of a Draft.</summary>
     public async Task<QuestionnaireResult> ReplaceDraftAsync(Guid orgId, Guid questionnaireId, Guid versionId, Guid actor, uint? ifMatch, string? title,
-        int? timeLimitMinutes, IReadOnlyList<QuestionDraft>? content, string? ip, CancellationToken ct)
+        int? timeLimitMinutes, Func<IReadOnlyList<QuestionDraft>?> contentFactory, string? ip, CancellationToken ct)
     {
         var now = time.GetUtcNow();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (!await ActorIsMemberAsync(orgId, actor, ct)) return new(QuestionnaireOutcome.NotFound);
         var version = await LockVersionAsync(orgId, questionnaireId, versionId, ct);
-        if (version is null) return new(QuestionnaireOutcome.NotFound);
+        if (version is null || !await ActorAllowedAsync(orgId, actor, adminOnly: false, ct)) return new(QuestionnaireOutcome.NotFound);
         if (ifMatch is null) return new(QuestionnaireOutcome.PreconditionRequired);
         if (version.RowVersion != ifMatch) return new(QuestionnaireOutcome.PreconditionFailed);
         if (version.Status != QuestionnaireVersionStatus.Draft) return new(QuestionnaireOutcome.NotDraft);
 
+        var content = contentFactory();   // 400 only now
         version.SetMetadata(title, timeLimitMinutes, now);
         var (questions, options) = QuestionnaireRules.Build(version, content ?? []);
         await DeleteContentAsync(versionId, ct);
@@ -96,7 +97,7 @@ public sealed class QuestionnaireService(ApplicationDbContext db, TimeProvider t
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (!await ActorIsMemberAsync(orgId, actor, ct)) return new(QuestionnaireOutcome.NotFound);
         var version = await LockVersionAsync(orgId, questionnaireId, versionId, ct);
-        if (version is null) return new(QuestionnaireOutcome.NotFound);
+        if (version is null || !await ActorAllowedAsync(orgId, actor, adminOnly: false, ct)) return new(QuestionnaireOutcome.NotFound);
         if (ifMatch is null) return new(QuestionnaireOutcome.PreconditionRequired);
         if (version.RowVersion != ifMatch) return new(QuestionnaireOutcome.PreconditionFailed);
         if (version.Status != QuestionnaireVersionStatus.Draft) return new(QuestionnaireOutcome.NotDraft);
@@ -128,7 +129,7 @@ public sealed class QuestionnaireService(ApplicationDbContext db, TimeProvider t
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (!await ActorIsMemberAsync(orgId, actor, ct)) return new(QuestionnaireOutcome.NotFound);
         var questionnaire = await LockQuestionnaireAsync(orgId, questionnaireId, ct);
-        if (questionnaire is null) return new(QuestionnaireOutcome.NotFound);
+        if (questionnaire is null || !await ActorAllowedAsync(orgId, actor, adminOnly: true, ct)) return new(QuestionnaireOutcome.NotFound);
         if (questionnaire.ArchivedAt is null)
         {
             questionnaire.Archive(now);
@@ -146,7 +147,7 @@ public sealed class QuestionnaireService(ApplicationDbContext db, TimeProvider t
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (!await ActorIsMemberAsync(orgId, actor, ct)) return new(QuestionnaireOutcome.NotFound);
         var version = await LockVersionAsync(orgId, questionnaireId, versionId, ct);
-        if (version is null) return new(QuestionnaireOutcome.NotFound);
+        if (version is null || !await ActorAllowedAsync(orgId, actor, adminOnly: true, ct)) return new(QuestionnaireOutcome.NotFound);   // role re-read AFTER the lock
         if (ifMatch is null) return new(QuestionnaireOutcome.PreconditionRequired);
         if (version.RowVersion != ifMatch) return new(QuestionnaireOutcome.PreconditionFailed);
         try { await change(version, now); }
@@ -163,6 +164,15 @@ public sealed class QuestionnaireService(ApplicationDbContext db, TimeProvider t
     private async Task<bool> ActorIsMemberAsync(Guid orgId, Guid actor, CancellationToken ct) =>
         await db.Organizations.AnyAsync(o => o.Id == orgId && o.IsActive, ct)
         && await db.Memberships.AnyAsync(m => m.OrganizationId == orgId && m.UserId == actor && m.RemovedAt == null, ct);
+
+    /// <summary>
+    /// Authorization re-read AFTER the row lock (the request may have waited on it while the actor was demoted or removed). Under READ COMMITTED
+    /// a statement issued once the lock is held sees the committed change. <paramref name="adminOnly"/> is the publish/retire/archive rule.
+    /// </summary>
+    private async Task<bool> ActorAllowedAsync(Guid orgId, Guid actor, bool adminOnly, CancellationToken ct) =>
+        await db.Organizations.AnyAsync(o => o.Id == orgId && o.IsActive, ct)
+        && await db.Memberships.AnyAsync(m => m.OrganizationId == orgId && m.UserId == actor && m.RemovedAt == null
+            && (!adminOnly || m.Role == OrganizationRole.OrganizationAdmin), ct);
 
     private Task<Questionnaire?> LockQuestionnaireAsync(Guid orgId, Guid questionnaireId, CancellationToken ct) =>
         db.Questionnaires.FromSqlInterpolated($"""

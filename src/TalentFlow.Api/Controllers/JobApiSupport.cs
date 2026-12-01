@@ -15,13 +15,15 @@ public static class JobApiSupport
 
     /// <summary>
     /// The single strict enum parser: the text must start with an ASCII letter (so "1", "-1", "+1" and every other numeric form are
-    /// rejected before <see cref="Enum.TryParse{TEnum}(string?, bool, out TEnum)"/> can accept them) and name a defined member.
+    /// rejected before <see cref="Enum.TryParse{TEnum}(string?, bool, out TEnum)"/> can accept them) and name ONE defined member.
     /// </summary>
     public static bool TryParseNamedEnum<T>(string? value, out T parsed) where T : struct, Enum
     {
         parsed = default;
         var text = value?.Trim();
-        return !string.IsNullOrEmpty(text) && char.IsAsciiLetter(text[0])
+        // One identifier made only of ASCII letters: no digits or signs ("1", "-1", "+1"), no separators ("A, B" is a bitwise OR in Enum.TryParse
+        // even for enums without [Flags]), no spaces. No enum of the domain needs anything else.
+        return !string.IsNullOrEmpty(text) && text.All(char.IsAsciiLetter)
             && Enum.TryParse(text, ignoreCase: true, out parsed) && Enum.IsDefined(parsed);
     }
 

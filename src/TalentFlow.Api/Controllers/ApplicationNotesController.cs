@@ -76,6 +76,7 @@ public sealed class ApplicationNotesController(ApplicationDbContext db, TimeProv
             if (ctx is null) return error!;
             var (note, failure) = await LockOwnNoteAsync(orgId, jobId, applicationId, noteId, actor, ct);
             if (note is null) return failure!;
+            if (await Db.Applications.AnyAsync(a => a.JobId == jobId && a.CandidateUserId == actor, ct)) return Conflict("conflict_of_interest", "This action is not allowed.");
             if (ctx.Job.Status == JobStatus.Archived) return Conflict("job_archived", "The job is archived.");
 
             note.Update(ctx.Application, request.Text, visibility, Time.GetUtcNow());
@@ -101,6 +102,7 @@ public sealed class ApplicationNotesController(ApplicationDbContext db, TimeProv
             if (ctx is null) return error!;
             var (note, failure) = await LockOwnNoteAsync(orgId, jobId, applicationId, noteId, actor, ct);
             if (note is null) return failure!;
+            if (await Db.Applications.AnyAsync(a => a.JobId == jobId && a.CandidateUserId == actor, ct)) return Conflict("conflict_of_interest", "This action is not allowed.");
             if (ctx.Job.Status == JobStatus.Archived) return Conflict("job_archived", "The job is archived.");
             ctx.Application.EnsureCanBeAnnotated();
             Db.ApplicationNotes.Remove(note);

@@ -127,8 +127,9 @@ public sealed class QuestionnairesController(ApplicationDbContext db, Questionna
         if (request is null) return this.Invalid("title", "title is required.");
         try
         {
+            // The content is parsed lazily, AFTER 404 / 428 / 412 / 409 (a bad kind must not hide those answers).
             var result = await service.ReplaceDraftAsync(orgId, questionnaireId, versionId, this.UserId(), this.IfMatch(), request.Title, request.TimeLimitMinutes,
-                ToDrafts(request.Questions), this.Ip(), ct);
+                () => ToDrafts(request.Questions), this.Ip(), ct);
             if (result.Outcome != QuestionnaireOutcome.Done) return Map(result);
             Response.Headers.ETag = AssessmentApiSupport.ETag(result.Content!.Version.RowVersion);
             return Ok(ToResponse(result.Content));

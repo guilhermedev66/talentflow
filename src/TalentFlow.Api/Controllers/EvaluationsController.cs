@@ -178,6 +178,7 @@ public sealed class EvaluationsController(ApplicationDbContext db, TimeProvider 
                     ? Problem(statusCode: StatusCodes.Status428PreconditionRequired, title: "If-Match is required.")
                     : Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "The resource has changed.");
             if (evaluation.RowVersion != version) return Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "The resource has changed.");
+            if (await Db.Applications.AnyAsync(a => a.JobId == jobId && a.CandidateUserId == actor, ct)) return Conflict("conflict_of_interest", "This action is not allowed.");
             if (ctx.Job.Status == JobStatus.Archived) return Conflict("job_archived", "The job is archived.");
 
             var now = Time.GetUtcNow();

@@ -46,8 +46,11 @@ public sealed class ApplicationAssessmentsController(ApplicationDbContext db, Ti
     }
 
     [HttpGet, EnableRateLimiting("assessment-read")]
-    public async Task<IActionResult> List(Guid orgId, Guid jobId, Guid applicationId, CancellationToken ct)
+    public async Task<IActionResult> List(Guid orgId, Guid jobId, Guid applicationId, CancellationToken ct, [FromQuery] string? sort = null, [FromQuery] string? minScore = null)
     {
+        // No sorting or filtering over assessments, ever (binding I5): the list has one fixed order.
+        if (sort is not null) return this.Invalid("sort", "sort is not supported.");
+        if (minScore is not null) return this.Invalid("minScore", "minScore is not supported.");
         var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: false, ct);
         if (ctx is null) return error!;
         var rows = await (from a in Db.AssessmentAssignments.AsNoTracking()
@@ -66,6 +69,11 @@ public sealed class ApplicationAssessmentsController(ApplicationDbContext db, Ti
         if (ctx is null) return error!;
         var assignment = await Db.AssessmentAssignments.AsNoTracking().FirstOrDefaultAsync(a => a.Id == assignmentId && a.ApplicationId == applicationId && a.JobId == jobId, ct);
         if (assignment is null) return Missing();
+        // Someone who is taking this very version (their own assignment, any application) must not read a PEER's prompts, answers or score of it.
+        var reader = this.UserId();
+        if (await Db.AssessmentAssignments.AsNoTracking().AnyAsync(a => a.VersionId == assignment.VersionId
+                && Db.Applications.Any(x => x.Id == a.ApplicationId && x.CandidateUserId == reader), ct))
+            return Missing();
         var summary = await SummaryAsync(assignment, ct);
         Response.Headers.ETag = AssessmentApiSupport.ETag(assignment.RowVersion);
 

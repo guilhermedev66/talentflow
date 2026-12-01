@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -34,6 +35,7 @@ public sealed class PipelineController(ApplicationDbContext db) : ControllerBase
         if (page < 1) return Invalid("page", "page must be at least 1.");
         if (pageSize is < 1 or > MaxPageSize) return Invalid("pageSize", $"pageSize must be between 1 and {MaxPageSize}.");
         if ((long)page * pageSize > MaxDepth) return Invalid("page", "Requested page is too deep.");
+        var actor = Guid.Parse(User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier)!);
         var statusFilter = ApplicationStatus.Active;
         if (!string.IsNullOrWhiteSpace(status))
         {
@@ -54,7 +56,8 @@ public sealed class PipelineController(ApplicationDbContext db) : ControllerBase
 
         IQueryable<JobApplication> Filtered()
         {
-            var query = db.Applications.AsNoTracking().Where(a => a.JobId == jobId && a.Status == statusFilter);
+            // The caller's own application (a candidate added later as member) is never part of this view: no hidden stage, no internal status.
+            var query = db.Applications.AsNoTracking().Where(a => a.JobId == jobId && a.Status == statusFilter && a.CandidateUserId != actor);
             if (from is { } f) query = query.Where(a => a.AppliedAt >= f);
             if (to is { } t) query = query.Where(a => a.AppliedAt <= t);
             return query;

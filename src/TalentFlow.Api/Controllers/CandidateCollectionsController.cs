@@ -87,7 +87,7 @@ public abstract class CandidateCollectionController<TEntity, TRequest, TResponse
     private IActionResult Duplicate() => Problem(statusCode: StatusCodes.Status409Conflict, title: "Item already exists.");
 
     protected static T ParseEnum<T>(string? value, string field) where T : struct, Enum =>
-        !string.IsNullOrWhiteSpace(value) && !int.TryParse(value, out _) && Enum.TryParse<T>(value, true, out var parsed) && Enum.IsDefined(parsed)
+        JobApiSupport.TryParseNamedEnum<T>(value, out var parsed)
             ? parsed
             : throw new CandidateValidationException(field, $"{field} is invalid.");
 

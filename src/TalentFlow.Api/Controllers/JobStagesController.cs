@@ -32,7 +32,8 @@ public sealed class JobStagesController(ApplicationDbContext db, JobStageService
         if (version is null) return Missing();
         var rows = await db.JobStages.AsNoTracking().Where(s => s.JobId == jobId).OrderBy(s => s.Order).ToListAsync(ct);
         // One aggregated query for all counts (no N+1).
-        var counts = await db.Applications.AsNoTracking().Where(a => a.JobId == jobId).GroupBy(a => a.CurrentStageId)
+        var actor = UserId();
+        var counts = await db.Applications.AsNoTracking().Where(a => a.JobId == jobId && a.CandidateUserId != actor).GroupBy(a => a.CurrentStageId)
             .Select(g => new { StageId = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.StageId, x => x.Count, ct);
         Response.Headers.ETag = JobApiSupport.ETag(version.Value);
         return Ok(rows.Select(s => ToResponse(s, counts.GetValueOrDefault(s.Id))).ToList());
@@ -76,7 +77,7 @@ public sealed class JobStagesController(ApplicationDbContext db, JobStageService
             case StageOutcome.Done:
                 Response.Headers.ETag = JobApiSupport.ETag(result.JobVersion);
                 if (noContent) return NoContent();
-                var counts = await CountsAsync(result.Stages.Select(s => s.Id).ToList());
+                var counts = await CountsAsync(single ? [result.Stage!.Id] : result.Stages.Select(s => s.Id).ToList());
                 // POST and PUT /{stageId} answer the single stage; PUT /order answers the ordered list (API_CONTRACTS).
                 object body = single
                     ? ToResponse(result.Stage!, counts.GetValueOrDefault(result.Stage!.Id))
@@ -93,7 +94,7 @@ public sealed class JobStagesController(ApplicationDbContext db, JobStageService
     }
 
     private async Task<Dictionary<Guid, int>> CountsAsync(IReadOnlyCollection<Guid> stageIds) =>
-        await db.Applications.AsNoTracking().Where(a => stageIds.Contains(a.CurrentStageId)).GroupBy(a => a.CurrentStageId)
+        await db.Applications.AsNoTracking().Where(a => stageIds.Contains(a.CurrentStageId) && a.CandidateUserId != UserId()).GroupBy(a => a.CurrentStageId)
             .Select(g => new { StageId = g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.StageId, x => x.Count);
 
     private static StageResponse ToResponse(JobStage s, int count) => new(s.Id, s.Name, s.Order, s.Kind.ToString(), s.VisibleToCandidate, count);

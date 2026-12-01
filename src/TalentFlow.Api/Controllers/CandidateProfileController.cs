@@ -93,7 +93,7 @@ public sealed class CandidateProfileController(ApplicationDbContext db, TimeProv
     {
         visibility = ProfileVisibility.Private;
         if (string.IsNullOrWhiteSpace(text)) return true;
-        return Enum.TryParse(text, true, out visibility) && Enum.IsDefined(visibility) && !int.TryParse(text, out _);
+        return JobApiSupport.TryParseNamedEnum(text, out visibility);
     }
 
     private static ProfileResponse ToResponse(CandidateProfile p) => new(p.Id, p.FullName, p.Headline, p.Summary, p.Phone, p.City,

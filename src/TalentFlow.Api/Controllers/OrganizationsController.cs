@@ -156,7 +156,7 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
     private static bool TryRole(string? role, out OrganizationRole value)
     {
         value = default;
-        return !string.IsNullOrWhiteSpace(role) && Enum.TryParse(role, true, out value) && Enum.IsDefined(value);
+        return JobApiSupport.TryParseNamedEnum(role, out value);
     }
     private Guid UserId() => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub")!);
     private string? Ip() => HttpContext.Connection.RemoteIpAddress?.ToString();
