@@ -83,6 +83,8 @@ public sealed class PipelineService(ApplicationDbContext db, TimeProvider time)
         if (result is PipelineOutcome unchanged) return new(unchanged, app);             // same-stage move: idempotent, nothing written
 
         var transition = (Transition)result;
+        // M6: a rejected or hired application leaves no open assessment behind (same transaction, after the Application lock; never touches Submitted).
+        if (auditAction is "application.rejected" or "application.hired") await AssessmentLifecycle.CancelOpenAssignmentsAsync(db, app.Id, now, ct);
         db.ApplicationMovements.Add(transition.Movement);
         db.ApplicationEvents.Add(transition.Event);
         db.AuditEvents.Add(new AuditEvent(now, actor, orgId, auditAction, "Application", app.Id.ToString(), ip));   // ids and codes only

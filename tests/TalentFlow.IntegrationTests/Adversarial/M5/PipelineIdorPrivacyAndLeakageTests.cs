@@ -691,6 +691,7 @@ public sealed class PipelineIdorPrivacyAndLeakageTests(PostgresFixture postgres)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(["CandidateApplicationQueries.cs", "MembershipQueries.cs", "PublicJobQueries.cs"], matches);
+        // M6 (binding decision B1, docs/M6_SPEC.md) adds exactly one entry: CandidateAssessmentQueries (a candidate has no tenant). M5 itself added none.
+        Assert.Equal(["CandidateApplicationQueries.cs", "CandidateAssessmentQueries.cs", "MembershipQueries.cs", "PublicJobQueries.cs"], matches);
     }
 }

@@ -100,7 +100,8 @@ public sealed class JobStageService(ApplicationDbContext db, TimeProvider time)
         await db.Applications.AnyAsync(a => a.CurrentStageId == stageId, ct)
         || await db.ApplicationMovements.AnyAsync(m => m.FromStageId == stageId || m.ToStageId == stageId, ct)
         || await db.ApplicationEvents.AnyAsync(e => e.StageId == stageId, ct)
-        || await db.Evaluations.AnyAsync(e => e.StageId == stageId, ct);
+        || await db.Evaluations.AnyAsync(e => e.StageId == stageId, ct)
+        || await db.AssessmentAssignments.AnyAsync(a => a.StageId == stageId, ct);   // M6: the stage an assessment was assigned from
 
     private async Task<StageResult> RunAsync(Guid orgId, Guid jobId, uint? ifMatch, Guid actor, string? ip, string auditAction, CancellationToken ct,
         Func<Job, List<JobStage>, Task<JobStage?>> mutate, Func<Task>? afterSave, Guid? stageId = null)

@@ -122,6 +122,11 @@ builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.CandidateApplic
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.ApplicationService>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.PipelineService>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.JobStageService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.CandidateAssessmentQueries>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.QuestionnaireService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.AssessmentAssignmentService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.CandidateAssessmentService>();
+if (!builder.Environment.IsEnvironment("Testing")) builder.Services.AddHostedService<TalentFlow.Infrastructure.Assessments.AssessmentExpiryService>();
 builder.Services.AddMalwareScanning(builder.Configuration, builder.Environment);
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
@@ -178,7 +183,12 @@ builder.Services.AddRateLimiter(options =>
     var pipelineMoveIp = AddUserOrIpPolicy(options, "pipeline-move", 120, 360, TimeSpan.FromMinutes(1));
     var pipelineFeedbackIp = AddUserOrIpPolicy(options, "pipeline-feedback", 60, 180, TimeSpan.FromMinutes(1));
     var pipelineReadIp = AddUserOrIpPolicy(options, "pipeline-read", 120, 360, TimeSpan.FromMinutes(1));
-    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(pipelineStageConfigIp, pipelineMoveIp, pipelineFeedbackIp, pipelineReadIp, appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
+    // M6 policies (per user + chained per-IP ceiling, selected by endpoint metadata).
+    var assessmentManageIp = AddUserOrIpPolicy(options, "assessment-manage", 30, 90, TimeSpan.FromMinutes(1));
+    var assessmentReadIp = AddUserOrIpPolicy(options, "assessment-read", 120, 360, TimeSpan.FromMinutes(1));
+    var assessmentCandidateIp = AddUserOrIpPolicy(options, "assessment-candidate", 30, 90, TimeSpan.FromMinutes(1));
+    var assessmentAssignIp = AddUserOrIpPolicy(options, "assessment-assign", 60, 180, TimeSpan.FromMinutes(1));
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(assessmentManageIp, assessmentReadIp, assessmentCandidateIp, assessmentAssignIp, pipelineStageConfigIp, pipelineMoveIp, pipelineFeedbackIp, pipelineReadIp, appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
         jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
         candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));

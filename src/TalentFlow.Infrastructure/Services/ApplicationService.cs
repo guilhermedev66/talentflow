@@ -130,6 +130,7 @@ public sealed class ApplicationService(ApplicationDbContext db, CandidateApplica
         catch (ApplicationStateException) { return new(WithdrawOutcome.NotWithdrawable, null); }
         if (withdrawn is null) return new(WithdrawOutcome.AlreadyWithdrawn, application);
         tenant.OrganizationId = application.OrganizationId;
+        await AssessmentLifecycle.CancelOpenAssignmentsAsync(db, application.Id, now, ct);   // M6: no open assessment survives a withdrawal
         db.ApplicationEvents.Add(withdrawn);
         db.AuditEvents.Add(new AuditEvent(now, userId, application.OrganizationId, "application.withdrawn", "Application", application.Id.ToString(), ip));
         try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }

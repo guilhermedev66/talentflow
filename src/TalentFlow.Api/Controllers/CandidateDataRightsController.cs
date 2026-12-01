@@ -15,7 +15,7 @@ namespace TalentFlow.Api.Controllers;
 /// </summary>
 [Route("api/candidates/me")]
 public sealed class CandidateDataRightsController(ApplicationDbContext db, TimeProvider time,
-    UserManager<ApplicationUser> users, SignInManager<ApplicationUser> signIn) : CandidateControllerBase(db, time)
+    UserManager<ApplicationUser> users, SignInManager<ApplicationUser> signIn, CandidateAssessmentQueries assessments) : CandidateControllerBase(db, time)
 {
     public sealed record PasswordRequest([Required, StringLength(128)] string Password);
     public sealed record DeletionRequestResponse(Guid Id, string Status, DateTimeOffset RequestedAt, DateTimeOffset? ScheduledFor);
@@ -31,7 +31,7 @@ public sealed class CandidateDataRightsController(ApplicationDbContext db, TimeP
     public sealed record ExportResume(Guid Id, string OriginalFileName, string ContentType, long SizeBytes, string Sha256, DateTimeOffset UploadedAt, bool IsCurrent);
     public sealed record ExportResponse(DateTimeOffset GeneratedAt, ExportProfile? Profile, List<ExportEducation> Education,
         List<ExportExperience> Experiences, List<ExportCertification> Certifications, List<ExportSkill> Skills,
-        List<ExportLanguage> Languages, List<ExportLink> Links, List<ExportResume> Resumes);
+        List<ExportLanguage> Languages, List<ExportLink> Links, List<ExportResume> Resumes, List<ExportedAssessment> Assessments);
 
     [HttpPost("data-export"), EnableRateLimiting("candidate-export")]
     public async Task<IActionResult> Export(PasswordRequest request, CancellationToken ct)
@@ -43,7 +43,7 @@ public sealed class CandidateDataRightsController(ApplicationDbContext db, TimeP
         ExportResponse result;
         if (profile is null)
         {
-            result = new ExportResponse(Time.GetUtcNow(), null, [], [], [], [], [], [], []);
+            result = new ExportResponse(Time.GetUtcNow(), null, [], [], [], [], [], [], [], await assessments.ExportOwnAsync(userId, ct));
         }
         else
         {
@@ -65,7 +65,9 @@ public sealed class CandidateDataRightsController(ApplicationDbContext db, TimeP
                     .Select(x => new ExportLink(x.Id, x.Type.ToString(), x.Url)).ToList(),
                 // The global query filter already excludes soft-deleted resumes; StorageKey is never exported.
                 (await Db.ResumeFiles.AsNoTracking().Where(x => x.CandidateProfileId == id).OrderBy(x => x.UploadedAt).ToListAsync(ct))
-                    .Select(x => new ExportResume(x.Id, x.OriginalFileName, x.ContentType, x.SizeBytes, x.Sha256, x.UploadedAt, x.IsCurrent)).ToList());
+                    .Select(x => new ExportResume(x.Id, x.OriginalFileName, x.ContentType, x.SizeBytes, x.Sha256, x.UploadedAt, x.IsCurrent)).ToList(),
+                // M6: the candidate's own submitted answers (never the answer key or a score).
+                await assessments.ExportOwnAsync(userId, ct));
         }
 
         var now = Time.GetUtcNow();

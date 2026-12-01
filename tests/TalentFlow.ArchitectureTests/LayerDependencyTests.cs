@@ -71,7 +71,9 @@ public class LayerDependencyTests
                 // M3: the single audited entry point for public job reads and candidate favorites.
                 "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs",
                 // M4: the single audited entry point for a candidate's own applications (and the retained resume of an application).
-                "src/TalentFlow.Infrastructure/Persistence/CandidateApplicationQueries.cs"
+                "src/TalentFlow.Infrastructure/Persistence/CandidateApplicationQueries.cs",
+                // M6: the single audited entry point for a candidate's own assessments (and the set-based expiry); a candidate has no tenant.
+                "src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs"
             ],
             ["FromSqlRaw"] = migrations,
             ["ExecuteSqlRaw"] = migrations

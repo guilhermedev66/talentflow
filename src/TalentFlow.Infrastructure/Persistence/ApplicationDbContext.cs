@@ -5,6 +5,7 @@ using TalentFlow.Domain;
 using TalentFlow.Domain.Candidates;
 using TalentFlow.Domain.Jobs;
 using TalentFlow.Domain.Applications;
+using TalentFlow.Domain.Assessments;
 using TalentFlow.Domain.Pipeline;
 using TalentFlow.Infrastructure.Identity;
 
@@ -37,6 +38,14 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     public DbSet<ApplicationMovement> ApplicationMovements => Set<ApplicationMovement>();
     public DbSet<Evaluation> Evaluations => Set<Evaluation>();
     public DbSet<ApplicationNote> ApplicationNotes => Set<ApplicationNote>();
+    public DbSet<Questionnaire> Questionnaires => Set<Questionnaire>();
+    public DbSet<QuestionnaireVersion> QuestionnaireVersions => Set<QuestionnaireVersion>();
+    public DbSet<Question> Questions => Set<Question>();
+    public DbSet<QuestionOption> QuestionOptions => Set<QuestionOption>();
+    public DbSet<AssessmentAssignment> AssessmentAssignments => Set<AssessmentAssignment>();
+    public DbSet<AssessmentAnswer> AssessmentAnswers => Set<AssessmentAnswer>();
+    public DbSet<AssessmentAnswerOption> AssessmentAnswerOptions => Set<AssessmentAnswerOption>();
+    public DbSet<AssessmentResult> AssessmentResults => Set<AssessmentResult>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -331,6 +340,95 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasIndex(x => new { x.ApplicationId, x.CreatedAt });
         });
 
+        // M6 assessments: all tenant scoped, every foreign key Restrict. Composite foreign keys keep options and answers inside their
+        // own question/version. Content of Published versions and submitted answers is immutable (see ValidateTenantWrites).
+        builder.Entity<Questionnaire>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Title).HasMaxLength(AssessmentLimits.MaxTitle).IsRequired();
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.OrganizationId, x.CreatedAt });
+        });
+        builder.Entity<QuestionnaireVersion>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Title).HasMaxLength(AssessmentLimits.MaxTitle).IsRequired();
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<Questionnaire>().WithMany().HasForeignKey(x => x.QuestionnaireId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.QuestionnaireId, x.Number }).IsUnique();
+            e.HasIndex(x => x.QuestionnaireId, "IX_QuestionnaireVersions_OneDraft").IsUnique().HasFilter("\"Status\" = 'Draft'");
+            e.HasIndex(x => x.OrganizationId);
+        });
+        builder.Entity<Question>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasAlternateKey(x => new { x.Id, x.VersionId });
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Prompt).HasMaxLength(AssessmentLimits.MaxPrompt).IsRequired();
+            e.Ignore(x => x.IsChoice);
+            e.HasOne<QuestionnaireVersion>().WithMany().HasForeignKey(x => x.VersionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.VersionId, x.Order }).IsUnique();
+        });
+        builder.Entity<QuestionOption>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasAlternateKey(x => new { x.Id, x.QuestionId });
+            e.Property(x => x.Text).HasMaxLength(AssessmentLimits.MaxOptionText).IsRequired();
+            e.HasOne<Question>().WithMany().HasForeignKey(x => new { x.QuestionId, x.VersionId }).HasPrincipalKey(q => new { q.Id, q.VersionId }).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.QuestionId, x.Order }).IsUnique();
+        });
+        builder.Entity<AssessmentAssignment>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.NoticeVersion).HasMaxLength(40);
+            e.Property(x => x.SubmitIdempotencyKey).HasMaxLength(AssessmentLimits.MaxIdempotencyKeyLength);
+            e.Property(x => x.SubmitBodyHash).HasMaxLength(64);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<JobApplication>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<JobStage>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<QuestionnaireVersion>().WithMany().HasForeignKey(x => x.VersionId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.AssignedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.ApplicationId, x.VersionId }, "IX_AssessmentAssignments_OneActive").IsUnique()
+                .HasFilter("\"Status\" IN ('Pending', 'InProgress', 'Submitted')");
+            e.HasIndex(x => x.VersionId);
+            e.HasIndex(x => new { x.OrganizationId, x.Status });
+            e.HasIndex(x => new { x.Status, x.DueAt });
+        });
+        builder.Entity<AssessmentAnswer>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasAlternateKey(x => new { x.Id, x.QuestionId });
+            e.Property(x => x.Text).HasMaxLength(AssessmentLimits.MaxLongText);
+            e.HasOne<AssessmentAssignment>().WithMany().HasForeignKey(x => x.AssignmentId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Question>().WithMany().HasForeignKey(x => new { x.QuestionId, x.VersionId }).HasPrincipalKey(q => new { q.Id, q.VersionId }).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.AssignmentId, x.QuestionId }).IsUnique();
+        });
+        builder.Entity<AssessmentAnswerOption>(e =>
+        {
+            e.HasKey(x => new { x.AnswerId, x.OptionId });
+            e.HasOne<AssessmentAnswer>().WithMany().HasForeignKey(x => new { x.AnswerId, x.QuestionId }).HasPrincipalKey(a => new { a.Id, a.QuestionId }).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<QuestionOption>().WithMany().HasForeignKey(x => new { x.OptionId, x.QuestionId }).HasPrincipalKey(o => new { o.Id, o.QuestionId }).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.OptionId);
+        });
+        builder.Entity<AssessmentResult>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.HasOne<AssessmentAssignment>().WithMany().HasForeignKey(x => x.AssignmentId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.AssignmentId).IsUnique();
+        });
+
         foreach (var entityType in builder.Model.GetEntityTypes().Where(t => typeof(ITenantEntity).IsAssignableFrom(t.ClrType)))
         {
             var method = typeof(ApplicationDbContext).GetMethod(nameof(ApplyTenantFilter), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
@@ -358,6 +456,28 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
         return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
     }
 
+    /// <summary>
+    /// M6: question content, options, answers and results are never updated or deleted through the change tracker (a Draft's content is
+    /// replaced with set-based statements under the version lock; draft answers likewise while the assignment is in progress). A
+    /// Published version is frozen except for the one transition to Retired; a Retired version is frozen; only a Draft can be deleted.
+    /// </summary>
+    private void EnsureAssessmentImmutability()
+    {
+        if (ChangeTracker.Entries().Any(e => e.State is EntityState.Modified or EntityState.Deleted
+            && e.Entity is Question or QuestionOption or AssessmentAnswer or AssessmentAnswerOption or AssessmentResult))
+            throw new InvalidOperationException("Assessment content and submitted answers are immutable.");
+        foreach (var entry in ChangeTracker.Entries<QuestionnaireVersion>().Where(e => e.State is EntityState.Modified or EntityState.Deleted))
+        {
+            var original = (QuestionnaireVersionStatus)entry.Property(nameof(QuestionnaireVersion.Status)).OriginalValue!;
+            if (original == QuestionnaireVersionStatus.Draft) continue;
+            if (entry.State == EntityState.Deleted || original == QuestionnaireVersionStatus.Retired)
+                throw new InvalidOperationException("A published version is immutable.");
+            var allowed = new HashSet<string> { nameof(QuestionnaireVersion.Status), nameof(QuestionnaireVersion.RetiredAt), nameof(QuestionnaireVersion.UpdatedAt), nameof(QuestionnaireVersion.RowVersion) };
+            if (entry.Entity.Status != QuestionnaireVersionStatus.Retired || entry.Properties.Any(p => p.IsModified && !allowed.Contains(p.Metadata.Name)))
+                throw new InvalidOperationException("A published version is immutable.");
+        }
+    }
+
     private void ValidateTenantWrites()
     {
         ChangeTracker.DetectChanges();
@@ -365,6 +485,7 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
         if (ChangeTracker.Entries<ApplicationEvent>().Any(e => e.State is EntityState.Modified or EntityState.Deleted)
             || ChangeTracker.Entries<ApplicationMovement>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
             throw new InvalidOperationException("Application history is immutable.");
+        EnsureAssessmentImmutability();
         foreach (var entry in ChangeTracker.Entries().Where(e => e.Entity is ITenantEntity))
         {
             var entity = (ITenantEntity)entry.Entity;

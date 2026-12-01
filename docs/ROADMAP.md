@@ -10,7 +10,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M3 Jobs | PASS com ressalvas (2026-11-30) | máquina de estados da vaga; busca/filtros |
 | M4 Applications | PASS com ressalvas (2026-11-30) | sem duplicidade (índice único); concorrência; desistência |
 | M5 Pipeline | PASS parcial (2026-12-01): adversarial + correções verificados; FALTA revisão de código independente (Antigravity, após 14h) | transições validadas; histórico; audit |
-| M6 Assessments | pendente | questionários versionados |
+| M6 Assessments | IMPLEMENTADO (2026-12-01), gate de segurança PENDENTE (testes adversariais independentes + revisão de código) | questionários versionados e imutáveis; atribuição; cronômetro no servidor; nota só informativa |
 | M7 Interviews & Notifications | pendente | conflito de horários; outbox |
 | M8 Analytics & Admin | pendente | métricas só de dados reais |
 | M9 Hardening | pendente | regressão, segurança, performance |
@@ -102,3 +102,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 - Testes adversariais independentes (Antigravity, `Adversarial/M5`, 48 testes): 7 findings confirmados (`QA_REPORT.md` seção M5): ADV-001 BLOCKER (candidato que virou membro lia dados internos, movia e contratava a própria candidatura), ADV-002..007 IMPORTANT (enum com `+`, reasonCode vs direção, ordem 404/428/412, 2 de 3 índices únicos de JobStages ausentes no Postgres, contrato de resposta das etapas, campos/ordenação do Kanban).
 - Correções (Claude Fallback, testes não editados; Codex sem cota): 48/48 adversariais passam. Validação do orquestrador: build 0 avisos; Architecture 9/9, Unit 441 (+2 skip), Integration 299/299 (2 rodadas). Migration nova `FixJobStageUniqueIndexesM5`.
 - Ressalvas abertas: revisão de código independente do diff de correção NÃO feita (pendente Antigravity); OPTIONAL M5-OPT-001..003 (400 vs 404 em `stages/order`, displayName nulo em respostas de criação, Kanban sem janela única) para o M9; CI NOT RUN.
+
+## Estado M6 (2026-12-01)
+- Spec + revisão de desenho (`M6_DESIGN_REVIEW.md`: 4 BLOCKER + 7 IMPORTANT, decididos na spec) feitas. Implementação pelo Claude Fallback; validação do orquestrador: build 0 avisos; Architecture 9/9, Unit 458 (+2 skip), Integration 311/311 (1 rodada). NÃO é PASS.
+- Pendente (Antigravity, após 14h): revisão de código do diff de correção do M5; testes adversariais independentes do M6 (`Adversarial/M6`); correções por TDD; reverificação.

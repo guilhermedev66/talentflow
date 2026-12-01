@@ -413,6 +413,8 @@ public sealed class ApplicationPagingRateLimitAndSurfaceTests(PostgresFixture po
         string[] expectedBypasses =
         [
             "src/TalentFlow.Infrastructure/Persistence/CandidateApplicationQueries.cs",
+            // M6 (binding decision B1): the one new entry, for a candidate's own assessments (a candidate has no tenant).
+            "src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/MembershipQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs"
         ];
