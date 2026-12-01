@@ -73,7 +73,10 @@ public class LayerDependencyTests
                 // M4: the single audited entry point for a candidate's own applications (and the retained resume of an application).
                 "src/TalentFlow.Infrastructure/Persistence/CandidateApplicationQueries.cs",
                 // M6: the single audited entry point for a candidate's own assessments (and the set-based expiry); a candidate has no tenant.
-                "src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs"
+                "src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs",
+                // M7: the candidate's own interviews (no tenant) and the invitation acceptance by exact token hash (the invitee is not a member yet).
+                "src/TalentFlow.Infrastructure/Persistence/CandidateInterviewQueries.cs",
+                "src/TalentFlow.Infrastructure/Persistence/InvitationAcceptQueries.cs"
             ],
             ["FromSqlRaw"] = migrations,
             ["ExecuteSqlRaw"] = migrations

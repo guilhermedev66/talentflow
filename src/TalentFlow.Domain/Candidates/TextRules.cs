@@ -82,5 +82,5 @@ public static class TextRules
         DateNotFuture(end.Value, today, endField);
     }
 
-    private static bool IsBidiControl(char c) => c is '‎' or '‏' or (>= '‪' and <= '‮') or (>= '⁦' and <= '⁩');
+    public static bool IsBidiControl(char c) => c is '‎' or '‏' or (>= '‪' and <= '‮') or (>= '⁦' and <= '⁩');
 }

@@ -139,8 +139,8 @@ public sealed class M5CodeReviewFollowupTests(PostgresFixture postgres) : Advers
         // stage kind: the job is Published, so a configuration error would be 409; the kind is validated first and must be a 400 either way.
         await Expect400("POST stages kind 'Application, ResumeScreening'", Send(HttpMethod.Post, $"{basePath}/stages", s.Admin,
             new { name = "X", kind = "Application, ResumeScreening", visibleToCandidate = true, position = 2 }, jobEtag, s.OrgId));
-        foreach (var role in new[] { "Recruiter, OrganizationAdmin", "1", "+1", "2" })
-            await Expect400($"POST members role '{role}'", Send(HttpMethod.Post, $"/api/organizations/{s.OrgId}/members", s.Admin,
+        foreach (var role in new[] { "Recruiter, OrganizationAdmin", "1", "+1", "2", "OrganizationAdmin" })
+            await Expect400($"POST invitations role '{role}'", Send(HttpMethod.Post, $"/api/organizations/{s.OrgId}/invitations", s.Admin,
                 new { email = $"nobody-{Guid.NewGuid():N}@example.test", role }, orgHeader: s.OrgId));
         await Expect400("PUT profile visibility 'Private, VisibleToApplied'", Send(HttpMethod.Put, "/api/candidates/me/profile", candidate, new
         {

@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.PostgreSql;
 using TalentFlow.Domain;
 using TalentFlow.Infrastructure.Identity;
+using TalentFlow.Infrastructure.Notifications;
 using TalentFlow.Infrastructure.Persistence;
 
 namespace TalentFlow.IntegrationTests.Adversarial;
@@ -111,13 +112,36 @@ public abstract class AdversarialTestBase : IAsyncLifetime
         return new Org(json.RootElement.GetProperty("id").GetGuid(), json.RootElement.GetProperty("role").GetString()!);
     }
 
+    /// <summary>The captured invitation tokens (the Testing delivery is an in-memory fake; the raw token never leaves it otherwise).</summary>
+    protected InMemoryInvitationDelivery InvitationDelivery => _factory!.Services.GetRequiredService<InMemoryInvitationDelivery>();
+
+    /// <summary>
+    /// Makes <paramref name="email"/> a member through the real flow (M7): the admin invites a Recruiter, the invited user (already registered with the
+    /// default password) accepts with the token captured by the fake delivery, and OrganizationAdmin is a PATCH of the membership afterwards.
+    /// </summary>
     protected async Task<Guid> AddMemberAsync(Session admin, Guid orgId, string email, string role)
     {
-        using var request = OrgRequest(HttpMethod.Post, $"/api/organizations/{orgId}/members", admin, orgId);
-        request.Content = JsonContent.Create(new { email, role });
-        var response = await Client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        return await GetMembershipIdAsync(admin, orgId, email);
+        using (var request = OrgRequest(HttpMethod.Post, $"/api/organizations/{orgId}/invitations", admin, orgId))
+        {
+            request.Content = JsonContent.Create(new { email, role = "Recruiter" });
+            var response = await Client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        }
+        var message = InvitationDelivery.Messages.Last(m => m.OrganizationId == orgId && string.Equals(m.Email, email, StringComparison.OrdinalIgnoreCase));
+        var invitee = await LoginAsync(email);
+        using (var accept = AuthorizedRequest(HttpMethod.Post, "/api/invitations/accept", invitee))
+        {
+            accept.Content = JsonContent.Create(new { token = message.RawToken });
+            Assert.Equal(HttpStatusCode.OK, (await Client.SendAsync(accept)).StatusCode);
+        }
+        var membershipId = await GetMembershipIdAsync(admin, orgId, email);
+        if (string.Equals(role, "OrganizationAdmin", StringComparison.OrdinalIgnoreCase))
+        {
+            using var promote = OrgRequest(HttpMethod.Patch, $"/api/organizations/{orgId}/members/{membershipId}", admin, orgId);
+            promote.Content = JsonContent.Create(new { role = "OrganizationAdmin" });
+            Assert.Equal(HttpStatusCode.OK, (await Client.SendAsync(promote)).StatusCode);
+        }
+        return membershipId;
     }
 
     protected async Task<Guid> GetMembershipIdAsync(Session admin, Guid orgId, string email)

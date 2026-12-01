@@ -19,11 +19,9 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
     MembershipQueries membershipQueries, IAuthorizationService authorization, TimeProvider time) : ControllerBase
 {
     public sealed record CreateOrganizationRequest([Required, StringLength(200)] string Name, [Required, StringLength(80)] string Slug);
-    public sealed record AddMemberRequest(string? Email, string? Role);
     public sealed record ChangeRoleRequest(string? Role);
     public sealed record OrganizationResponse(Guid Id, string Name, string Slug, string Role, DateTimeOffset CreatedAt);
     public sealed record MemberResponse(Guid Id, Guid UserId, string Email, string DisplayName, string Role, DateTimeOffset CreatedAt);
-    public sealed record MemberCreatedResponse(Guid MembershipId, string Role, string Email);
 
     [HttpPost, EnableRateLimiting("organization-create")]
     public async Task<IActionResult> Create(CreateOrganizationRequest request, CancellationToken ct)
@@ -78,36 +76,6 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
                             orderby u.DisplayName
                             select new MemberResponse(m.Id, u.Id, u.Email!, u.DisplayName, m.Role.ToString(), m.CreatedAt)).ToListAsync(ct);
         return Ok(result);
-    }
-
-    [HttpPost("{id:guid}/members"), EnableRateLimiting("membership-write")]
-    public async Task<IActionResult> AddMember(Guid id, AddMemberRequest request, CancellationToken ct)
-    {
-        if (!await IsOrganizationAdminAsync(id)) return NotFound();
-        if (!TryRole(request.Role, out var role)) return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["role"] = ["Role must be Recruiter or OrganizationAdmin."] }));
-        if (string.IsNullOrWhiteSpace(request.Email) || request.Email.Length > 256 || !new EmailAddressAttribute().IsValid(request.Email))
-            return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["email"] = ["A valid email is required."] }));
-        var user = await users.FindByEmailAsync(request.Email);
-        if (user is null || !user.IsActive) return NotFound();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        if (!await LockOrganizationAsync(id, ct)) return NotFound();
-        if (!await IsOrganizationAdminAsync(id)) return NotFound();
-        if (await db.Memberships.AnyAsync(m => m.UserId == user.Id && m.OrganizationId == id && m.RemovedAt == null, ct))
-            return Problem(statusCode: StatusCodes.Status409Conflict, title: "User is already a member.");
-        var membership = new Membership(user.Id, id, role, time.GetUtcNow());
-        db.Memberships.Add(membership);
-        var auditEvent = new AuditEvent(time.GetUtcNow(), UserId(), id, "membership.created", "Membership", membership.Id.ToString(), Ip());
-        db.AuditEvents.Add(auditEvent);
-        try { await db.SaveChangesAsync(ct); }
-        catch (DbUpdateException)
-        {
-            await tx.RollbackAsync(ct);
-            db.Entry(membership).State = EntityState.Detached;
-            db.Entry(auditEvent).State = EntityState.Detached;
-            return Problem(statusCode: StatusCodes.Status409Conflict, title: "User is already a member.");
-        }
-        await tx.CommitAsync(ct);
-        return Created($"/api/organizations/{id}/members/{membership.Id}", new MemberCreatedResponse(membership.Id, role.ToString(), request.Email));
     }
 
     [HttpPatch("{id:guid}/members/{membershipId:guid}"), EnableRateLimiting("membership-write")]

@@ -6,6 +6,9 @@ using TalentFlow.Domain.Candidates;
 using TalentFlow.Domain.Jobs;
 using TalentFlow.Domain.Applications;
 using TalentFlow.Domain.Assessments;
+using TalentFlow.Domain.Interviews;
+using TalentFlow.Domain.Invitations;
+using TalentFlow.Domain.Notifications;
 using TalentFlow.Domain.Pipeline;
 using TalentFlow.Infrastructure.Identity;
 
@@ -46,6 +49,12 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     public DbSet<AssessmentAnswer> AssessmentAnswers => Set<AssessmentAnswer>();
     public DbSet<AssessmentAnswerOption> AssessmentAnswerOptions => Set<AssessmentAnswerOption>();
     public DbSet<AssessmentResult> AssessmentResults => Set<AssessmentResult>();
+    public DbSet<Interview> Interviews => Set<Interview>();
+    public DbSet<InterviewParticipant> InterviewParticipants => Set<InterviewParticipant>();
+    public DbSet<InterviewSlot> InterviewSlots => Set<InterviewSlot>();
+    public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<NotificationPreference> NotificationPreferences => Set<NotificationPreference>();
+    public DbSet<OrganizationInvitation> OrganizationInvitations => Set<OrganizationInvitation>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -429,6 +438,87 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasIndex(x => x.AssignmentId).IsUnique();
         });
 
+        // M7: interviews, schedule slots (exclusion constraint created in the migration SQL), outbox/inbox and invitations. Every FK is Restrict.
+        builder.Entity<Interview>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(24);
+            e.Property(x => x.Mode).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Location).HasMaxLength(InterviewLimits.MaxLocation);
+            e.Property(x => x.MeetingUrl).HasMaxLength(InterviewLimits.MaxMeetingUrl);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.Ignore(x => x.IsOpen); e.Ignore(x => x.ShowsLogistics);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<JobApplication>().WithMany().HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<JobStage>().WithMany().HasForeignKey(x => x.StageId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CandidateUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.ApplicationId, x.Status });
+            e.HasIndex(x => new { x.OrganizationId, x.Status, x.StartsAt });
+            e.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Interviews_EndsAfterStarts", "\"EndsAt\" > \"StartsAt\"");
+                t.HasCheckConstraint("CK_Interviews_Duration", "\"DurationMinutes\" BETWEEN 15 AND 240");
+            });
+        });
+        builder.Entity<InterviewParticipant>(e =>
+        {
+            e.HasKey(x => new { x.InterviewId, x.UserId });
+            e.Property(x => x.Role).HasConversion<string>().HasMaxLength(20);
+            e.HasOne<Interview>().WithMany().HasForeignKey(x => x.InterviewId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.InterviewId, "IX_InterviewParticipants_OneLead").IsUnique().HasFilter("\"Role\" = 'Lead'");
+            e.HasIndex(x => x.UserId);
+        });
+        builder.Entity<InterviewSlot>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
+            e.HasOne<Interview>().WithMany().HasForeignKey(x => x.InterviewId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.InterviewId);
+            e.ToTable(t => t.HasCheckConstraint("CK_InterviewSlots_EndsAfterStarts", "\"EndsAt\" > \"StartsAt\""));
+        });
+        builder.Entity<Notification>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Type).HasConversion<string>().HasMaxLength(30);
+            e.Property(x => x.DeliveryStatus).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.PayloadJson).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.DedupeKey).HasMaxLength(NotificationLimits.MaxDedupeKey).IsRequired();
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.RecipientUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => new { x.RecipientUserId, x.DedupeKey }).IsUnique();
+            e.HasIndex(x => new { x.RecipientUserId, x.CreatedAt }, "IX_Notifications_Inbox");
+            e.HasIndex(x => x.NextAttemptAt, "IX_Notifications_Worker").HasFilter("\"DeliveryStatus\" IN ('Pending', 'Failed')");
+        });
+        builder.Entity<NotificationPreference>(e =>
+        {
+            e.HasKey(x => new { x.UserId, x.Type });
+            e.Property(x => x.Type).HasConversion<string>().HasMaxLength(30);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+        });
+        builder.Entity<OrganizationInvitation>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Email).HasMaxLength(InvitationLimits.MaxEmail).IsRequired();
+            e.Property(x => x.NormalizedEmail).HasMaxLength(InvitationLimits.MaxEmail).IsRequired();
+            e.Property(x => x.Role).HasConversion<string>().HasMaxLength(30);
+            e.Property(x => x.TokenHash).HasColumnType("char(64)").IsRequired();
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.RowVersion).IsRowVersion();
+            e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.InvitedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.AcceptedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.RevokedByUserId).OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(x => x.TokenHash).IsUnique();
+            e.HasIndex(x => new { x.OrganizationId, x.NormalizedEmail }, "IX_OrganizationInvitations_OnePending").IsUnique().HasFilter("\"Status\" = 'Pending'");
+            e.HasIndex(x => new { x.OrganizationId, x.Status, x.ExpiresAt });
+        });
+
         foreach (var entityType in builder.Model.GetEntityTypes().Where(t => typeof(ITenantEntity).IsAssignableFrom(t.ClrType)))
         {
             var method = typeof(ApplicationDbContext).GetMethod(nameof(ApplyTenantFilter), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
@@ -478,6 +568,23 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
         }
     }
 
+    /// <summary>
+    /// M7: an invitation's token hash and e-mail never change and it is never deleted; a Notification that reached Sent never changes again (the
+    /// worker uses state-conditioned statements, never the tracker); interviews, participants and slots are never deleted (slots are deactivated).
+    /// </summary>
+    private void EnsureM7Guards()
+    {
+        foreach (var e in ChangeTracker.Entries<OrganizationInvitation>().Where(e => e.State is EntityState.Modified or EntityState.Deleted))
+            if (e.State == EntityState.Deleted || e.Properties.Any(p => p.IsModified && p.Metadata.Name is nameof(OrganizationInvitation.TokenHash)
+                or nameof(OrganizationInvitation.NormalizedEmail) or nameof(OrganizationInvitation.Email) or nameof(OrganizationInvitation.OrganizationId)))
+                throw new InvalidOperationException("An invitation's token and e-mail are immutable.");
+        if (ChangeTracker.Entries<Notification>().Any(e => e.State == EntityState.Modified && (DeliveryStatus)e.Property(nameof(Notification.DeliveryStatus)).OriginalValue! == DeliveryStatus.Sent
+                && e.Properties.Any(p => p.IsModified && p.Metadata.Name != nameof(Notification.ReadAt))))
+            throw new InvalidOperationException("A sent notification is immutable.");
+        if (ChangeTracker.Entries().Any(e => e.State == EntityState.Deleted && e.Entity is Interview or InterviewParticipant or InterviewSlot))
+            throw new InvalidOperationException("Interviews are never deleted.");
+    }
+
     private void ValidateTenantWrites()
     {
         ChangeTracker.DetectChanges();
@@ -486,6 +593,7 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             || ChangeTracker.Entries<ApplicationMovement>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
             throw new InvalidOperationException("Application history is immutable.");
         EnsureAssessmentImmutability();
+        EnsureM7Guards();
         foreach (var entry in ChangeTracker.Entries().Where(e => e.Entity is ITenantEntity))
         {
             var entity = (ITenantEntity)entry.Entity;

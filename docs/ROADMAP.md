@@ -11,7 +11,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M4 Applications | PASS com ressalvas (2026-11-30) | sem duplicidade (índice único); concorrência; desistência |
 | M5 Pipeline | PASS com ressalvas (2026-12-01) | transições validadas; histórico; audit |
 | M6 Assessments | PASS com ressalvas (2026-12-01) | questionários versionados e imutáveis; atribuição; cronômetro no servidor; nota só informativa |
-| M7 Interviews & Notifications | pendente | conflito de horários; outbox |
+| M7 Interviews, Notifications & Convites | IMPLEMENTADO (2026-12-02), gate de segurança PENDENTE (testes adversariais independentes + revisão de código) | conflito de horário por restrição GiST; outbox; convite com aceite explícito (POST /members removido) |
 | M8 Analytics & Admin | pendente | métricas só de dados reais |
 | M9 Hardening | pendente | regressão, segurança, performance |
 | M10 Angular | pendente | portais + E2E Playwright |

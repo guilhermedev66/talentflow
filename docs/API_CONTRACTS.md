@@ -21,7 +21,7 @@ All error responses use `application/problem+json`. Endpoints require a valid be
 | `GET /api/organizations` | — | `200` array | Lists only the caller's active memberships. |
 | `GET /api/organizations/{id}` | — | `200` organization | Requires matching tenant header and active membership; otherwise `404`. |
 | `GET /api/organizations/{id}/members` | — | `200` member array | OrganizationAdmin only; Recruiter receives `404`. |
-| `POST /api/organizations/{id}/members` | `{ email, role }` | `201 { membershipId, role, email }` | Admin only; email must identify an active existing user; role is Recruiter or OrganizationAdmin. The response echoes the submitted email and does not include the target's user ID or display name. |
+| `POST /api/organizations/{id}/members` | — | **removed (M7)** | Members are added only through an invitation the invitee accepts (see "M7 API contracts"). The route no longer exists (`405`/`404`). |
 | `PATCH /api/organizations/{id}/members/{membershipId}` | `{ role }` | `200 { id, role }` | Admin only; cannot demote the last active admin (`409`). |
 | `DELETE /api/organizations/{id}/members/{membershipId}` | — | `204` | Admin only; cannot remove the last active admin (`409`). |
 
@@ -363,3 +363,68 @@ The data export (`POST /api/candidates/me/data-export`) now includes `assessment
 | `assessment-read` | questionnaire/version reads, recruiter assignment reads, candidate list and detail | 120/minute | 360/minute |
 | `assessment-assign` | assign, cancel | 60/minute | 180/minute |
 | `assessment-candidate` | start, draft `PUT`, submit | 30/minute | 90/minute |
+
+
+## M7 API contracts: invitations, interviews, notifications
+
+Answers follow **404 → 428/412 → 409 → 400**. Every response (including `401`/`404`/`429`) of the new routes is `no-store`, also the global ones (`/api/invitations`, `/api/notifications`, `/api/candidates/me/interviews`).
+
+### Invitations (replace `POST .../members`)
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `POST /api/organizations/{orgId}/invitations` `{ email, role: "Recruiter" }` | `201 { id, email, role, status: "Pending", expiresAt, createdAt }` | OrganizationAdmin only (Recruiter → `404`). **Only `Recruiter`** (`OrganizationAdmin` or anything else → `400`); promotion to Admin is a later `PATCH .../members/{id}`. The answer is identical whether or not an account with that e-mail exists and **never carries the token** (it goes to the invitation delivery after the commit). `409` codes: `invitation_pending` (one pending per e-mail), `already_member` (of THIS organization), `limit_reached` (100 pending; overdue ones are expired first and do not count). Valid for 7 days. |
+| `GET /api/organizations/{orgId}/invitations` | `200` page | Admin only. `page`, `pageSize ≤ 50`. Never the token or its hash. |
+| `POST /api/organizations/{orgId}/invitations/{id}/revoke` | `200` | Admin only. Idempotent for a revoked one; `409 invitation_accepted` for an accepted one. |
+| `POST /api/invitations/accept` `{ token }` | `200 { accepted: true }` | Any authenticated, active user whose e-mail matches (`PlatformAdmin` has no special power). The token travels only in this body (≤ 128 characters, letters/digits/`-`/`_`, else `400`). Unknown, used, revoked, expired token, other e-mail, inactive organization: **the same `404` `invitation_invalid`**. Extra body fields are ignored. Creates the membership as `Recruiter`. |
+
+Invitations are available only in `Development` and `Testing` until a real delivery provider exists (M9); elsewhere `Invitations:Enabled` must stay `false` (the application refuses to start otherwise) and the two create/accept routes answer `404`.
+
+### Interviews (recruiter): `.../jobs/{jobId}/applications/{applicationId}/interviews`
+
+Recruiter and OrganizationAdmin. The candidate of the application gets `404` on every route; a member who is a competing candidate of the same job gets `409 conflict_of_interest` on create/reschedule/cancel/complete and cannot be a participant.
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `POST .../interviews` `{ startsAt, durationMinutes 15-240, mode: Online or OnSite, location?, meetingUrl?, participants: [{ userId, role: Lead or Panel }] }` | `201` + `ETag` | `startsAt` is an ISO-8601 string with an **explicit offset** (`Z` or `±HH:MM`; without it `400`), stored in UTC, between 1 hour and 90 days ahead. `Online` requires `meetingUrl` and forbids `location`; `OnSite` the opposite. `meetingUrl`: `https` only, no credentials, default port, a real DNS name (no IP in any notation, no `localhost`, `.local`, `.internal`…, no single-label host, no `xn--`), ≤ 500; the server never calls it. 1-6 participants, exactly one `Lead`, all ACTIVE members of the organization, none the candidate or competing for the same job: **any** bad participant is the same `400` on `participants`. Needs the application `Active`, at a stage of kind `Interview`, job `Published`/`Paused`/`Closed`. `409` codes: `interview_conflict` (overlap, see below), `stage_not_interview`, `application_not_active`, `job_archived`, `limit_reached` (20 open and 50 total per application, 500 open per organization), `conflict_of_interest`. |
+| `GET .../interviews`, `GET .../interviews/{id}` | `200` (+ `ETag`) | With participants `{ userId, displayName, role }` (no e-mail). |
+| `POST .../interviews/{id}/reschedule` (same body without participants) | `200` + `ETag` | `If-Match`. Back to `Proposed` and needs a new confirmation; version +1 (max 10 reschedules, `409 limit_reached`). Participants are re-validated (`400` if one left the organization). |
+| `POST .../interviews/{id}/cancel` | `200` | `If-Match`. Not for `Cancelled`/`Completed` (`409 invalid_transition`). |
+| `POST .../interviews/{id}/complete` | `200` | `If-Match`. Only `Confirmed` and only after the start (`409 interview_not_started`). |
+| `GET /api/organizations/{orgId}/interviewers` | `200` page | Recruiter and Admin. Only `{ userId, displayName }` of active members (a Recruiter cannot list `/members`). |
+
+State machine: `Proposed → Confirmed | DeclinedByCandidate | Cancelled | Proposed (reschedule)`; `Confirmed → DeclinedByCandidate (before the start) | Cancelled | Completed | Proposed`; `DeclinedByCandidate → Cancelled | Proposed`; `Cancelled` and `Completed` are terminal. **Overlaps:** two active intervals `[start, end)` of the same person (interviewer or candidate) in the SAME organization cannot overlap (adjacent is fine); enforced by a GiST exclusion constraint, a lost race is `409 interview_conflict` (never `500`), and the answer never says who or what collided. Another organization's commitments are invisible. Cancel, decline, completion, reschedule, rejection, withdrawal and hiring release or move the slots in the same transaction. Reject, Withdraw and Hire cancel the open interviews of the application; moving out of the Interview stage cancels nothing but blocks confirm/decline.
+
+### Interviews (candidate): `/api/candidates/me/interviews`
+
+Role `Candidate`; the owner is resolved from the token through the application; `X-Organization-Id` is ignored; a foreign id is a uniform `404`.
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET /api/candidates/me/interviews` (`page`, `pageSize ≤ 50`), `GET .../{id}` (+ `ETag`) | `200` | `{ id, applicationId, jobTitle, organizationName, startsAt, durationMinutes, mode, status, location, meetingUrl, leadDisplayName, rowVersion }`. `location`, `meetingUrl` and `leadDisplayName` exist **only while `Proposed` or `Confirmed`** (an exception to "never a recruiter's name", limited to the Lead's display name). Never a user id, e-mail, the panel, notes or evaluations. |
+| `POST .../{id}/confirm`, `POST .../{id}/decline` | `200` | `If-Match` required. Idempotent (a repeat writes no new notification). `409 interview_past` once started, `409` if the application is not `Active`, not at an Interview stage or the job is archived. A refusal never rejects the application. |
+
+### Notifications: `/api/notifications`
+
+Authenticated users only see their own (`RecipientUserId == sub`; a foreign id is the same `404` as an unknown one; no special access for `PlatformAdmin`).
+
+| Method and route | Success | Notes |
+|---|---|---|
+| `GET /api/notifications` (`unread`, `page`, `pageSize ≤ 50`) | `200` page | `{ id, type, payload, createdAt, readAt }`. The payload holds ids and codes only (never a link, location, name, reason, note or hidden-stage name). Independent of the external delivery state. |
+| `PATCH /api/notifications/{id}/read` | `204` | Idempotent. |
+| `GET /api/notifications/preferences`, `PUT /api/notifications/preferences` `{ preferences: [{ type, enabled }] }` | `200` | Only `StageChanged` can be switched off (it is then not even written); every other type is critical: `enabled: false` → `400`. |
+
+Types and recipients: `StageChanged` (candidate, only when the destination stage is visible to the candidate), `ApplicationClosed` (candidate, neutral, no reason), `ApplicationHired`, `AssessmentAssigned` (candidate), `InterviewProposed`, `InterviewRescheduled`, `InterviewCancelled` (candidate and interviewers), `InterviewConfirmed`, `InterviewDeclined` (interviewers). Rows are written in the same transaction as the event (a rollback leaves nothing) with a deterministic dedupe key per event and version.
+
+### M7 rate limits
+
+| Policy | Applies to | Per user | Per IP |
+|---|---|---|---|
+| `interviews-write` | create, reschedule, cancel, complete | 60/minute | 180/minute |
+| `interviews-read` | recruiter and candidate reads, interviewer directory | 120/minute | 360/minute |
+| `candidate-interview-respond` | confirm, decline | 30/minute | 90/minute |
+| `invitations-manage` | create, revoke | 20/minute | 60/minute |
+| `invitations-read` | invitation list | 60/minute | 180/minute |
+| `invitations-accept` | accept | 10/minute | 30/minute |
+| `notifications-read` | inbox, preferences read | 120/minute | 360/minute |
+| `notifications-write` | mark read, preferences write | 60/minute | 180/minute |

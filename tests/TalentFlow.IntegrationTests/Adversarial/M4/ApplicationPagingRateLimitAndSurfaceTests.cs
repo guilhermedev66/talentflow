@@ -415,6 +415,9 @@ public sealed class ApplicationPagingRateLimitAndSurfaceTests(PostgresFixture po
             "src/TalentFlow.Infrastructure/Persistence/CandidateApplicationQueries.cs",
             // M6 (binding decision B1): the one new entry, for a candidate's own assessments (a candidate has no tenant).
             "src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs",
+            // M7 (binding decision 7): a candidate's own interviews, and the invitation acceptance by exact token hash (the invitee is not a member yet).
+            "src/TalentFlow.Infrastructure/Persistence/CandidateInterviewQueries.cs",
+            "src/TalentFlow.Infrastructure/Persistence/InvitationAcceptQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/MembershipQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs"
         ];

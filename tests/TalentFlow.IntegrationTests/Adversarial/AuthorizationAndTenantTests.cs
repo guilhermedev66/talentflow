@@ -94,9 +94,13 @@ public sealed class AuthorizationAndTenantTests(PostgresFixture postgres) : Adve
         var listing = OrgRequest(HttpMethod.Get, $"/api/organizations/{org.Id}/members", recruiterSession, org.Id);
         // docs/API_CONTRACTS.md: GET /members is OrganizationAdmin-only, so a Recruiter gets 404 (contract restored; N1).
         Assert.Equal(HttpStatusCode.NotFound, (await Client.SendAsync(listing)).StatusCode);
-        using var add = OrgRequest(HttpMethod.Post, $"/api/organizations/{org.Id}/members", recruiterSession, org.Id);
+        // M7: members are invited, never added directly. A Recruiter cannot invite (uniform 404) and the old POST route no longer exists.
+        using var add = OrgRequest(HttpMethod.Post, $"/api/organizations/{org.Id}/invitations", recruiterSession, org.Id);
         add.Content = System.Net.Http.Json.JsonContent.Create(new { email = victim.Email, role = "Recruiter" });
         Assert.Equal(HttpStatusCode.NotFound, (await Client.SendAsync(add)).StatusCode);
+        using var legacy = OrgRequest(HttpMethod.Post, $"/api/organizations/{org.Id}/members", recruiterSession, org.Id);
+        legacy.Content = System.Net.Http.Json.JsonContent.Create(new { email = victim.Email, role = "Recruiter" });
+        Assert.Contains((await Client.SendAsync(legacy)).StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
         Assert.Equal(HttpStatusCode.NotFound, (await OrgGetAsync("PATCH", org.Id, recruiterSession, org.Id, victimMembership, new { role = "OrganizationAdmin" })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await OrgGetAsync("PATCH", org.Id, recruiterSession, org.Id, victimMembership, new { role = "invalid-role" })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await OrgGetAsync("DELETE", org.Id, recruiterSession, org.Id, victimMembership)).StatusCode);
@@ -139,18 +143,26 @@ public sealed class AuthorizationAndTenantTests(PostgresFixture postgres) : Adve
     }
 
     [Fact]
-    public async Task Add_member_response_does_not_disclose_target_user_id_or_display_name()
+    public async Task Invitation_response_does_not_disclose_target_user_id_or_display_name_and_is_identical_for_unknown_accounts()
     {
         var admin = await CreateSessionAsync();
         var org = await CreateOrgAsync(admin);
         var target = await RegisterAsync();
-        using var request = OrgRequest(HttpMethod.Post, $"/api/organizations/{org.Id}/members", admin, org.Id);
-        request.Content = System.Net.Http.Json.JsonContent.Create(new { email = target.Email, role = "Recruiter" });
-        var response = await Client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        Assert.False(body.RootElement.TryGetProperty("userId", out _));
-        Assert.False(body.RootElement.TryGetProperty("displayName", out _));
+        async Task<(HttpStatusCode Status, JsonElement Body)> Invite(string email)
+        {
+            using var request = OrgRequest(HttpMethod.Post, $"/api/organizations/{org.Id}/invitations", admin, org.Id);
+            request.Content = System.Net.Http.Json.JsonContent.Create(new { email, role = "Recruiter" });
+            var response = await Client.SendAsync(request);
+            return (response.StatusCode, JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.Clone());
+        }
+        var existing = await Invite(target.Email);
+        var unknown = await Invite($"nobody-{Guid.NewGuid():N}@example.test");
+        Assert.Equal(HttpStatusCode.Created, existing.Status);
+        Assert.Equal(HttpStatusCode.Created, unknown.Status);
+        Assert.False(existing.Body.TryGetProperty("userId", out _));
+        Assert.False(existing.Body.TryGetProperty("displayName", out _));
+        Assert.False(existing.Body.TryGetProperty("token", out _));
+        Assert.Equal(existing.Body.EnumerateObject().Select(p => p.Name).Order(), unknown.Body.EnumerateObject().Select(p => p.Name).Order());   // same shape
     }
 
     private async Task<HttpResponseMessage> MemberRouteAsync(HttpMethod method, Guid orgId, Session admin, Guid? membershipId, object? body)

@@ -78,7 +78,7 @@ public sealed class MembershipAdversarialTests(PostgresFixture postgres) : Adver
     }
 
     [Fact]
-    public async Task Concurrent_duplicate_add_member_returns_one_created_and_one_conflict()
+    public async Task Concurrent_duplicate_invitation_returns_one_created_and_one_conflict()
     {
         var admin = await CreateSessionAsync();
         var org = await CreateOrgAsync(admin);
@@ -92,14 +92,14 @@ public sealed class MembershipAdversarialTests(PostgresFixture postgres) : Adver
             (HttpStatusCode.Created, HttpStatusCode.Conflict),
             (HttpStatusCode.Conflict, HttpStatusCode.Created)
         });
-        var activeCount = await InDbAsync(db => db.Memberships.IgnoreQueryFilters()
-            .CountAsync(m => m.OrganizationId == org.Id && m.UserId == target.Id && m.RemovedAt == null));
+        var activeCount = await InDbAsync(db => db.OrganizationInvitations.IgnoreQueryFilters()
+            .CountAsync(i => i.OrganizationId == org.Id && i.Email == target.Email && i.Status == TalentFlow.Domain.Invitations.InvitationStatus.Pending));
         Assert.Equal(1, activeCount);
     }
 
     private async Task<HttpResponseMessage> AddMemberResponseAsync(Session admin, Guid orgId, string email)
     {
-        using var request = OrgRequest(HttpMethod.Post, $"/api/organizations/{orgId}/members", admin, orgId);
+        using var request = OrgRequest(HttpMethod.Post, $"/api/organizations/{orgId}/invitations", admin, orgId);
         request.Content = System.Net.Http.Json.JsonContent.Create(new { email, role = "Recruiter" });
         return await Client.SendAsync(request);
     }

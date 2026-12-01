@@ -78,19 +78,19 @@ public sealed class RbacAndRateLimitRound2Tests(PostgresFixture postgres) : Adve
         var admin = await CreateSessionAsync();
         var org = await CreateOrgAsync(admin);
 
-        // membership-write allows 30/min per IP. Unknown e-mails give 404 and keep the roster untouched.
+        // invitations-manage allows 20/min per user (and 60/min per IP). M7: this is the successor of the former POST /members policy.
         _sql.Clear();
         using (var first = await PostMemberAsync(admin, org.Id))
-            Assert.Equal(HttpStatusCode.NotFound, first.StatusCode);
+            Assert.Equal(HttpStatusCode.Created, first.StatusCode);
         var allowedSql = _sql.Snapshot();
         // Control: the measurement works, an admitted request does run the tenant organization/membership queries.
         Assert.Contains(allowedSql, c => c.Contains("\"Organizations\"", StringComparison.Ordinal));
         Assert.Contains(allowedSql, c => c.Contains("\"Memberships\"", StringComparison.Ordinal));
 
-        for (var i = 1; i < 30; i++)
+        for (var i = 1; i < 20; i++)
         {
             using var response = await PostMemberAsync(admin, org.Id);
-            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         }
 
         _sql.Clear();
@@ -107,7 +107,7 @@ public sealed class RbacAndRateLimitRound2Tests(PostgresFixture postgres) : Adve
 
     private async Task<HttpResponseMessage> PostMemberAsync(Session admin, Guid orgId)
     {
-        using var request = OrgRequest(HttpMethod.Post, $"/api/organizations/{orgId}/members", admin, orgId);
+        using var request = OrgRequest(HttpMethod.Post, $"/api/organizations/{orgId}/invitations", admin, orgId);
         request.Content = JsonContent.Create(new { email = $"missing-{Guid.NewGuid():N}@example.test", role = "Recruiter" });
         return await Client.SendAsync(request);
     }

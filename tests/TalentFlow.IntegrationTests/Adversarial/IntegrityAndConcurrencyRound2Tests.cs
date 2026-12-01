@@ -12,10 +12,10 @@ namespace TalentFlow.IntegrationTests.Adversarial;
 [Collection(AdversarialCollection.Name)]
 public sealed class IntegrityAndConcurrencyRound2Tests(PostgresFixture postgres) : AdversarialTestBase(postgres)
 {
-    // ---------- N4: AddMember rechecks admin / org state after taking the organization lock ----------
+    // ---------- N4: invitation creation rechecks admin / org state after taking the organization lock ----------
 
     [Fact]
-    public async Task N4_add_member_fails_404_when_admin_is_removed_while_waiting_for_the_org_lock()
+    public async Task N4_invitation_fails_404_when_admin_is_removed_while_waiting_for_the_org_lock()
     {
         var admin = await CreateSessionAsync();
         var org = await CreateOrgAsync(admin);
@@ -37,7 +37,7 @@ public sealed class IntegrityAndConcurrencyRound2Tests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task N4_add_member_fails_404_when_organization_is_deactivated_while_waiting_for_the_org_lock()
+    public async Task N4_invitation_fails_404_when_organization_is_deactivated_while_waiting_for_the_org_lock()
     {
         var admin = await CreateSessionAsync();
         var org = await CreateOrgAsync(admin);
@@ -57,7 +57,7 @@ public sealed class IntegrityAndConcurrencyRound2Tests(PostgresFixture postgres)
     }
 
     /// <summary>
-    /// Holds a row lock on the organization in a separate connection, starts POST /members (which passes its first
+    /// Holds a row lock on the organization in a separate connection, starts POST /invitations (which, like the former POST /members, passes its first
     /// admin check and then blocks on FOR UPDATE), applies <paramref name="mutate"/> and commits to release the request.
     /// </summary>
     private async Task<HttpResponseMessage> RunAddMemberBlockedOnLockAsync(Session admin, Guid orgId, string email, Func<NpgsqlConnection, NpgsqlTransaction, Task> mutate)
@@ -73,7 +73,7 @@ public sealed class IntegrityAndConcurrencyRound2Tests(PostgresFixture postgres)
 
         var request = Task.Run(async () =>
         {
-            using var message = OrgRequest(HttpMethod.Post, $"/api/organizations/{orgId}/members", admin, orgId);
+            using var message = OrgRequest(HttpMethod.Post, $"/api/organizations/{orgId}/invitations", admin, orgId);
             message.Content = JsonContent.Create(new { email, role = "Recruiter" });
             return await Client.SendAsync(message);
         });

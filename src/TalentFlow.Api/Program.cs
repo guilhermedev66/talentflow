@@ -126,6 +126,15 @@ builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.CandidateAssess
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.QuestionnaireService>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.AssessmentAssignmentService>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.CandidateAssessmentService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.CandidateInterviewQueries>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.InterviewService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.CandidateInterviewService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.InvitationAcceptQueries>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.InvitationService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.InvitationAcceptService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.NotificationInboxService>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Notifications.NotificationDispatcher>();
+TalentFlow.Infrastructure.Notifications.InvitationRegistration.AddInvitations(builder.Services, builder.Configuration, builder.Environment);
 if (!builder.Environment.IsEnvironment("Testing")) builder.Services.AddHostedService<TalentFlow.Infrastructure.Assessments.AssessmentExpiryService>();
 builder.Services.AddMalwareScanning(builder.Configuration, builder.Environment);
 builder.Services.AddAuthorizationBuilder()
@@ -188,7 +197,17 @@ builder.Services.AddRateLimiter(options =>
     var assessmentReadIp = AddUserOrIpPolicy(options, "assessment-read", 120, 360, TimeSpan.FromMinutes(1));
     var assessmentCandidateIp = AddUserOrIpPolicy(options, "assessment-candidate", 30, 90, TimeSpan.FromMinutes(1));
     var assessmentAssignIp = AddUserOrIpPolicy(options, "assessment-assign", 60, 180, TimeSpan.FromMinutes(1));
-    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(assessmentManageIp, assessmentReadIp, assessmentCandidateIp, assessmentAssignIp, pipelineStageConfigIp, pipelineMoveIp, pipelineFeedbackIp, pipelineReadIp, appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
+    // M7 policies (per user + chained per-IP ceiling, selected by endpoint metadata).
+    var interviewsWriteIp = AddUserOrIpPolicy(options, "interviews-write", 60, 180, TimeSpan.FromMinutes(1));
+    var interviewsReadIp = AddUserOrIpPolicy(options, "interviews-read", 120, 360, TimeSpan.FromMinutes(1));
+    var interviewRespondIp = AddUserOrIpPolicy(options, "candidate-interview-respond", 30, 90, TimeSpan.FromMinutes(1));
+    var invitationsManageIp = AddUserOrIpPolicy(options, "invitations-manage", 20, 60, TimeSpan.FromMinutes(1));
+    var invitationsReadIp = AddUserOrIpPolicy(options, "invitations-read", 60, 180, TimeSpan.FromMinutes(1));
+    var invitationsAcceptIp = AddUserOrIpPolicy(options, "invitations-accept", 10, 30, TimeSpan.FromMinutes(1));
+    var notificationsReadIp = AddUserOrIpPolicy(options, "notifications-read", 120, 360, TimeSpan.FromMinutes(1));
+    var notificationsWriteIp = AddUserOrIpPolicy(options, "notifications-write", 60, 180, TimeSpan.FromMinutes(1));
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(interviewsWriteIp, interviewsReadIp, interviewRespondIp, invitationsManageIp, invitationsReadIp,
+        invitationsAcceptIp, notificationsReadIp, notificationsWriteIp, assessmentManageIp, assessmentReadIp, assessmentCandidateIp, assessmentAssignIp, pipelineStageConfigIp, pipelineMoveIp, pipelineFeedbackIp, pipelineReadIp, appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
         jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
         candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));
@@ -212,7 +231,8 @@ app.Use(async (context, next) =>
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
         if (context.Request.Path.StartsWithSegments("/api/auth") || context.Request.Path.StartsWithSegments("/api/candidates")
-            || context.Request.Path.StartsWithSegments("/api/organizations"))
+            || context.Request.Path.StartsWithSegments("/api/organizations") || context.Request.Path.StartsWithSegments("/api/invitations")
+            || context.Request.Path.StartsWithSegments("/api/notifications"))
             context.Response.Headers.CacheControl = "no-store";
         // Public job endpoints: only an anonymous 200 explicitly marked by the action may be cached publicly.
         // Everything else (400, 404, 429, 401, model-binding errors, authenticated callers) is forced to no-store here,

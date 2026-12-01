@@ -82,6 +82,8 @@ public sealed class AssessmentAssignmentService(ApplicationDbContext db, TimePro
 
         var assignment = AssessmentAssignment.Create(app, stage.Id, version, actor, dueInDays, now);
         db.AssessmentAssignments.Add(assignment);
+        await NotificationOutbox.EnqueueAsync(db, app.CandidateUserId, app.OrganizationId, TalentFlow.Domain.Notifications.NotificationType.AssessmentAssigned,
+            NotificationOutbox.Ids(("applicationId", app.Id), ("assignmentId", assignment.Id)), $"assessment:{assignment.Id:N}", now, ct);
         db.AuditEvents.Add(new AuditEvent(now, actor, orgId, "assessment.assigned", "AssessmentAssignment", assignment.Id.ToString(), ip));
         try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
         catch (DbUpdateException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })

@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using TalentFlow.Domain;
 using TalentFlow.Domain.Applications;
 using TalentFlow.Domain.Jobs;
+using TalentFlow.Domain.Notifications;
 using TalentFlow.Domain.Pipeline;
 using TalentFlow.Infrastructure.Persistence;
 
@@ -84,13 +85,44 @@ public sealed class PipelineService(ApplicationDbContext db, TimeProvider time)
 
         var transition = (Transition)result;
         // M6: a rejected or hired application leaves no open assessment behind (same transaction, after the Application lock; never touches Submitted).
-        if (auditAction is "application.rejected" or "application.hired") await AssessmentLifecycle.CancelOpenAssignmentsAsync(db, app.Id, now, ct);
+        if (auditAction is "application.rejected" or "application.hired")
+        {
+            await AssessmentLifecycle.CancelOpenAssignmentsAsync(db, app.Id, now, ct);
+            await InterviewLifecycle.CancelOpenInterviewsAsync(db, app, now, ct);   // M7: same transaction, after the Application lock
+        }
+        await EnqueueCandidateNotificationAsync(app, transition, auditAction, now, ct);
         db.ApplicationMovements.Add(transition.Movement);
         db.ApplicationEvents.Add(transition.Event);
         db.AuditEvents.Add(new AuditEvent(now, actor, orgId, auditAction, "Application", app.Id.ToString(), ip));   // ids and codes only
         try { await db.SaveChangesAsync(ct); await tx.CommitAsync(ct); }
         catch (DbUpdateConcurrencyException) { return new(PipelineOutcome.PreconditionFailed, null); }
         return new(PipelineOutcome.Done, app);
+    }
+
+    /// <summary>
+    /// Outbox rows for the candidate, in the same transaction. A move only notifies when the destination stage is VISIBLE to the candidate (otherwise it
+    /// would reveal a hidden stage); a rejection is the neutral ApplicationClosed (no reason, no note); the dedupe key is the movement id.
+    /// </summary>
+    private async Task EnqueueCandidateNotificationAsync(JobApplication app, Transition transition, string auditAction, DateTimeOffset now, CancellationToken ct)
+    {
+        var movement = transition.Movement;
+        switch (auditAction)
+        {
+            case "application.stage_changed":
+                var visible = movement.ToStageId is { } toStage && await db.JobStages.AsNoTracking().AnyAsync(s => s.Id == toStage && s.VisibleToCandidate, ct);
+                if (!visible) return;
+                await NotificationOutbox.EnqueueAsync(db, app.CandidateUserId, app.OrganizationId, NotificationType.StageChanged,
+                    NotificationOutbox.Ids(("applicationId", app.Id), ("stageId", movement.ToStageId!.Value)), $"stage:{movement.Id:N}", now, ct);
+                break;
+            case "application.rejected":
+                await NotificationOutbox.EnqueueAsync(db, app.CandidateUserId, app.OrganizationId, NotificationType.ApplicationClosed,
+                    NotificationOutbox.Ids(("applicationId", app.Id)), $"closed:{movement.Id:N}", now, ct);
+                break;
+            case "application.hired":
+                await NotificationOutbox.EnqueueAsync(db, app.CandidateUserId, app.OrganizationId, NotificationType.ApplicationHired,
+                    NotificationOutbox.Ids(("applicationId", app.Id)), $"hired:{movement.Id:N}", now, ct);
+                break;
+        }
     }
 
     private async Task<Dictionary<Guid, JobStage>> StagesAsync(Guid jobId, IReadOnlyCollection<Guid> ids, CancellationToken ct) =>
