@@ -106,3 +106,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 ## Estado M6 (2026-12-01)
 - Spec + revisão de desenho (`M6_DESIGN_REVIEW.md`: 4 BLOCKER + 7 IMPORTANT, decididos na spec) feitas. Implementação pelo Claude Fallback; validação do orquestrador: build 0 avisos; Architecture 9/9, Unit 458 (+2 skip), Integration 311/311 (1 rodada). NÃO é PASS.
 - Pendente (Antigravity, após 14h): revisão de código do diff de correção do M5; testes adversariais independentes do M6 (`Adversarial/M6`); correções por TDD; reverificação.
+
+## Pendências do M6 registradas para o M9 (de docs/security/M6_CODE_REVIEW.md)
+- O1: `GET /api/candidates/me/assessments` roda a expiração global (até 50 linhas, cross-tenant) a cada leitura; escopar ao `userId` do chamador e deixar o sweep global só no `AssessmentExpiryService`.
+- O5: `CandidateAssessmentQueries.ExportOwnAsync` faz 4 consultas por atribuição enviada (N+1, sem `SetCommandTimeout`; mitigado pelo rate limit `candidate-export` 3/h); e o teto de 200 atribuições abertas por organização não é serializado entre candidaturas distintas (trade-off aceito para não travar `Organizations` depois de `Job`/`Application`).

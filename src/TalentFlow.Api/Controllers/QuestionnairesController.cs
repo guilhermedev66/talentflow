@@ -95,10 +95,7 @@ public sealed class QuestionnairesController(ApplicationDbContext db, Questionna
     [HttpPost("{questionnaireId:guid}/versions"), EnableRateLimiting("assessment-manage")]
     public async Task<IActionResult> CreateDraft(Guid orgId, Guid questionnaireId, CancellationToken ct, [FromBody] CreateDraftRequest? request = null)
     {
-        // The new Draft is a COPY of an existing version (with its key): refuse it for a member who is taking that version.
-        var sourceId = request?.CopyFromVersionId ?? await db.QuestionnaireVersions.AsNoTracking().Where(v => v.QuestionnaireId == questionnaireId)
-            .OrderByDescending(v => v.Number).Select(v => (Guid?)v.Id).FirstOrDefaultAsync(ct);
-        if (sourceId is { } source && await TakesVersionAsync(source, ct)) return this.NotFoundProblem();
+        // The conflict-of-interest check lives in the service, inside the transaction and under the questionnaire lock.
         try
         {
             var result = await service.CreateDraftAsync(orgId, questionnaireId, this.UserId(), request?.CopyFromVersionId, this.Ip(), ct);
@@ -114,7 +111,7 @@ public sealed class QuestionnairesController(ApplicationDbContext db, Questionna
     public async Task<IActionResult> GetVersion(Guid orgId, Guid questionnaireId, Guid versionId, CancellationToken ct)
     {
         var version = await db.QuestionnaireVersions.AsNoTracking().FirstOrDefaultAsync(v => v.Id == versionId && v.QuestionnaireId == questionnaireId && v.OrganizationId == orgId, ct);
-        if (version is null || await TakesVersionAsync(versionId, ct)) return this.NotFoundProblem();   // key and points: never for someone taking this very test
+        if (version is null || await db.TakesQuestionnaireAsync(this.UserId(), questionnaireId, ct)) return this.NotFoundProblem();   // key and points: never for someone taking ANY version of this questionnaire
         var questions = await db.Questions.AsNoTracking().Where(q => q.VersionId == versionId).ToListAsync(ct);
         var options = await db.QuestionOptions.AsNoTracking().Where(o => o.VersionId == versionId).ToListAsync(ct);
         Response.Headers.ETag = AssessmentApiSupport.ETag(version.RowVersion);
@@ -183,14 +180,6 @@ public sealed class QuestionnairesController(ApplicationDbContext db, Questionna
         QuestionnaireOutcome.Archived => this.ConflictCode("questionnaire_archived"),
         _ => this.ConflictCode("conflict")
     };
-
-    /// <summary>True when the caller is the candidate of an application that was given this version (they must not read its key).</summary>
-    private async Task<bool> TakesVersionAsync(Guid versionId, CancellationToken ct)
-    {
-        var actor = this.UserId();
-        return await db.AssessmentAssignments.AsNoTracking().AnyAsync(a => a.VersionId == versionId
-            && db.Applications.Any(x => x.Id == a.ApplicationId && x.CandidateUserId == actor), ct);
-    }
 
     private static IReadOnlyList<QuestionDraft>? ToDrafts(List<QuestionDto>? questions) =>
         questions?.Select(q => new QuestionDraft(JobApiSupport.ParseEnum<QuestionKind>(q?.Kind, "kind"), q?.Prompt, q?.Required ?? false, q?.Points,

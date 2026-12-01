@@ -59,10 +59,8 @@ public sealed class AssessmentAssignmentService(ApplicationDbContext db, TimePro
                 SELECT *, xmin FROM "QuestionnaireVersions" WHERE "Id" = {versionId} AND "QuestionnaireId" = {known.QuestionnaireId} AND "OrganizationId" = {orgId} FOR SHARE
                 """).AsNoTracking().FirstOrDefaultAsync(ct);
         if (questionnaire is null || version is null) return new(AssignmentOutcome.NotFound);
-        // Conflict of interest: whoever is taking this very version themselves never assigns/reads it as a recruiter.
-        if (await db.AssessmentAssignments.AnyAsync(a => a.VersionId == versionId
-                && db.Applications.Any(x => x.Id == a.ApplicationId && x.CandidateUserId == actor), ct))
-            return new(AssignmentOutcome.NotFound);
+        // Conflict of interest: whoever is taking ANY version of this questionnaire never assigns it as a recruiter (decided under the questionnaire lock).
+        if (await db.TakesQuestionnaireAsync(actor, known.QuestionnaireId, ct)) return new(AssignmentOutcome.NotFound);
 
         if (job.Status == JobStatus.Archived) return Conflict("job_archived");
         if (job.Status is not (JobStatus.Published or JobStatus.Paused or JobStatus.Closed)) return Conflict("job_not_open");

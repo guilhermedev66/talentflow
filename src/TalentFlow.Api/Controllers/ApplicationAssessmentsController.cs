@@ -21,7 +21,7 @@ namespace TalentFlow.Api.Controllers;
 [Authorize(Policy = "OrganizationRouteMember")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/organizations/{orgId:guid}/jobs/{jobId:guid}/applications/{applicationId:guid}/assessments")]
-public sealed class ApplicationAssessmentsController(ApplicationDbContext db, TimeProvider time, AssessmentAssignmentService service) : FeedbackControllerBase(db, time)
+public sealed class ApplicationAssessmentsController(ApplicationDbContext db, TimeProvider clock, AssessmentAssignmentService service) : FeedbackControllerBase(db, clock)
 {
     public sealed record AssignRequest(Guid? VersionId, int? DueInDays);
     public sealed record AssignmentSummary(Guid Id, Guid VersionId, string Title, int VersionNumber, string Status, DateTimeOffset AssignedAt, DateTimeOffset DueAt,
@@ -48,11 +48,11 @@ public sealed class ApplicationAssessmentsController(ApplicationDbContext db, Ti
     [HttpGet, EnableRateLimiting("assessment-read")]
     public async Task<IActionResult> List(Guid orgId, Guid jobId, Guid applicationId, CancellationToken ct, [FromQuery] string? sort = null, [FromQuery] string? minScore = null)
     {
-        // No sorting or filtering over assessments, ever (binding I5): the list has one fixed order.
-        if (sort is not null) return this.Invalid("sort", "sort is not supported.");
-        if (minScore is not null) return this.Invalid("minScore", "minScore is not supported.");
         var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: false, ct);
         if (ctx is null) return error!;
+        // No sorting or filtering over assessments, ever (binding I5): the list has one fixed order. (After the 404, before any data.)
+        if (sort is not null) return this.Invalid("sort", "sort is not supported.");
+        if (minScore is not null) return this.Invalid("minScore", "minScore is not supported.");
         var rows = await (from a in Db.AssessmentAssignments.AsNoTracking()
                           join v in Db.QuestionnaireVersions.AsNoTracking() on a.VersionId equals v.Id
                           where a.ApplicationId == applicationId && a.JobId == jobId
@@ -69,11 +69,8 @@ public sealed class ApplicationAssessmentsController(ApplicationDbContext db, Ti
         if (ctx is null) return error!;
         var assignment = await Db.AssessmentAssignments.AsNoTracking().FirstOrDefaultAsync(a => a.Id == assignmentId && a.ApplicationId == applicationId && a.JobId == jobId, ct);
         if (assignment is null) return Missing();
-        // Someone who is taking this very version (their own assignment, any application) must not read a PEER's prompts, answers or score of it.
-        var reader = this.UserId();
-        if (await Db.AssessmentAssignments.AsNoTracking().AnyAsync(a => a.VersionId == assignment.VersionId
-                && Db.Applications.Any(x => x.Id == a.ApplicationId && x.CandidateUserId == reader), ct))
-            return Missing();
+        // Someone who is taking ANY version of this questionnaire must not read a PEER's prompts, answers or score of it.
+        if (await Db.TakesQuestionnaireOfVersionAsync(this.UserId(), assignment.VersionId, ct)) return Missing();
         var summary = await SummaryAsync(assignment, ct);
         Response.Headers.ETag = AssessmentApiSupport.ETag(assignment.RowVersion);
 
@@ -96,7 +93,7 @@ public sealed class ApplicationAssessmentsController(ApplicationDbContext db, Ti
             return new AnswerView(q.Id, q.Order, q.Kind.ToString(), q.Prompt, texts, answer?.Text);
         }).ToList();
 
-        Db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), actor, orgId, "assessment.answers.read", "AssessmentAssignment", assignmentId.ToString(), this.Ip()));
+        Db.AuditEvents.Add(new AuditEvent(Time.GetUtcNow(), actor, orgId, "assessment.answers.read", "AssessmentAssignment", assignmentId.ToString(), this.Ip()));
         await Db.SaveChangesAsync(ct);
         return Ok(new AssignmentDetail(summary, "Visible", views, result is null ? null : new ResultView(result.ObjectiveScore, result.ObjectiveMax)));
     }

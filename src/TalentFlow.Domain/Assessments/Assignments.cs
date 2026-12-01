@@ -103,8 +103,8 @@ public sealed class AssessmentAssignment : ITenantEntity
     public void Submit(DateTimeOffset now, string? idempotencyKey, string? bodyHash)
     {
         EnsureAnswerable(now);
-        if (idempotencyKey is { Length: > AssessmentLimits.MaxIdempotencyKeyLength })
-            throw new AssessmentValidationException("idempotencyKey", "Idempotency-Key is too long.");
+        if (idempotencyKey is { Length: > AssessmentLimits.MaxIdempotencyKeyLength } || (idempotencyKey?.Any(char.IsControl) ?? false))
+            throw new AssessmentValidationException("idempotencyKey", "Idempotency-Key is invalid.");
         Status = AssignmentStatus.Submitted; SubmittedAt = now;
         SubmitIdempotencyKey = idempotencyKey; SubmitBodyHash = idempotencyKey is null ? null : bodyHash;
     }

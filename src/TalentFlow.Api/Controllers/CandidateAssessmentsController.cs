@@ -80,7 +80,7 @@ public sealed class CandidateAssessmentsController(CandidateAssessmentService se
     public async Task<IActionResult> Submit(Guid assignmentId, CancellationToken ct, [FromBody] AnswersRequest? request = null,
         [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey = null)
     {
-        if (idempotencyKey is { Length: > AssessmentLimits.MaxIdempotencyKeyLength }) return this.Invalid("idempotencyKey", "Idempotency-Key is too long.");
+        // The key is validated by the domain at submit time (404 -> 409 -> 400); here it is only trimmed.
         try
         {
             var result = await service.SubmitAsync(this.UserId(), assignmentId, string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim(),
