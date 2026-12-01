@@ -45,7 +45,7 @@ public sealed class ApplicationNotesController(ApplicationDbContext db, TimeProv
         {
             var visibility = JobApiSupport.ParseEnum<NoteVisibility>(request.Visibility, "visibility");
             await using var tx = await Db.Database.BeginTransactionAsync(ct);
-            var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: true, ct);
+            var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: true, ct, hideOwnApplication: false);
             if (ctx is null) return error!;
             if (ctx.Job.Status == JobStatus.Archived) return Conflict("job_archived", "The job is archived.");
             if (await Db.Applications.AnyAsync(a => a.JobId == jobId && a.CandidateUserId == actor, ct)) return Conflict("conflict_of_interest", "This action is not allowed.");

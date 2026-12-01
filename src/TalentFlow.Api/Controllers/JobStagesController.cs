@@ -41,36 +41,32 @@ public sealed class JobStagesController(ApplicationDbContext db, JobStageService
     [HttpPost, EnableRateLimiting("pipeline-stage-config")]
     public async Task<IActionResult> Add(Guid orgId, Guid jobId, AddStageRequest request, CancellationToken ct)
     {
-        if (RequireIfMatch(out var expected) is { } precondition) return precondition;
         StageKind kind;
         try { kind = JobApiSupport.ParseEnum<StageKind>(request.Kind, "kind"); }
         catch (JobValidationException e) { return ValidationProblem(JobApiSupport.Problem(e)); }
-        return await Run(() => stages.AddAsync(orgId, jobId, request.Name, kind, request.VisibleToCandidate, request.Position, expected, UserId(), Ip(), ct), created: true);
+        return await Run(() => stages.AddAsync(orgId, jobId, request.Name, kind, request.VisibleToCandidate, request.Position, IfMatch(), UserId(), Ip(), ct), created: true, single: true);
     }
 
     [HttpPut("{stageId:guid}"), EnableRateLimiting("pipeline-stage-config")]
     public async Task<IActionResult> Update(Guid orgId, Guid jobId, Guid stageId, UpdateStageRequest request, CancellationToken ct)
     {
-        if (RequireIfMatch(out var expected) is { } precondition) return precondition;
-        return await Run(() => stages.UpdateAsync(orgId, jobId, stageId, request.Name, request.VisibleToCandidate, expected, UserId(), Ip(), ct));
+        return await Run(() => stages.UpdateAsync(orgId, jobId, stageId, request.Name, request.VisibleToCandidate, IfMatch(), UserId(), Ip(), ct), single: true);
     }
 
     [HttpDelete("{stageId:guid}"), EnableRateLimiting("pipeline-stage-config")]
     public async Task<IActionResult> Remove(Guid orgId, Guid jobId, Guid stageId, CancellationToken ct)
     {
-        if (RequireIfMatch(out var expected) is { } precondition) return precondition;
-        return await Run(() => stages.RemoveAsync(orgId, jobId, stageId, expected, UserId(), Ip(), ct), noContent: true);
+        return await Run(() => stages.RemoveAsync(orgId, jobId, stageId, IfMatch(), UserId(), Ip(), ct), noContent: true);
     }
 
     [HttpPut("order"), EnableRateLimiting("pipeline-stage-config")]
     public async Task<IActionResult> Reorder(Guid orgId, Guid jobId, ReorderRequest request, CancellationToken ct)
     {
-        if (RequireIfMatch(out var expected) is { } precondition) return precondition;
         if (request.StageIds is null) return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["stageIds"] = ["stageIds is required."] }));
-        return await Run(() => stages.ReorderAsync(orgId, jobId, request.StageIds, expected, UserId(), Ip(), ct));
+        return await Run(() => stages.ReorderAsync(orgId, jobId, request.StageIds, IfMatch(), UserId(), Ip(), ct));
     }
 
-    private async Task<IActionResult> Run(Func<Task<StageResult>> action, bool created = false, bool noContent = false)
+    private async Task<IActionResult> Run(Func<Task<StageResult>> action, bool created = false, bool noContent = false, bool single = false)
     {
         StageResult result;
         try { result = await action(); }
@@ -81,7 +77,10 @@ public sealed class JobStagesController(ApplicationDbContext db, JobStageService
                 Response.Headers.ETag = JobApiSupport.ETag(result.JobVersion);
                 if (noContent) return NoContent();
                 var counts = await CountsAsync(result.Stages.Select(s => s.Id).ToList());
-                var body = result.Stages.Select(s => ToResponse(s, counts.GetValueOrDefault(s.Id))).ToList();
+                // POST and PUT /{stageId} answer the single stage; PUT /order answers the ordered list (API_CONTRACTS).
+                object body = single
+                    ? ToResponse(result.Stage!, counts.GetValueOrDefault(result.Stage!.Id))
+                    : result.Stages.Select(s => ToResponse(s, counts.GetValueOrDefault(s.Id))).ToList();
                 return created ? StatusCode(StatusCodes.Status201Created, body) : Ok(body);
             case StageOutcome.NotFound: return Missing();
             case StageOutcome.PreconditionRequired: return Problem(statusCode: StatusCodes.Status428PreconditionRequired, title: "If-Match header is required.");
@@ -99,14 +98,11 @@ public sealed class JobStagesController(ApplicationDbContext db, JobStageService
 
     private static StageResponse ToResponse(JobStage s, int count) => new(s.Id, s.Name, s.Order, s.Kind.ToString(), s.VisibleToCandidate, count);
 
-    private IActionResult? RequireIfMatch(out uint expected)
+    /// <summary>Absent header -> null (428 after the hierarchy 404); present but malformed -> a value that can never match (412).</summary>
+    private uint? IfMatch()
     {
-        expected = 0;
-        if (!Request.Headers.TryGetValue("If-Match", out var header) || string.IsNullOrWhiteSpace(header.ToString()))
-            return Problem(statusCode: StatusCodes.Status428PreconditionRequired, title: "If-Match header is required.");
-        return JobApiSupport.TryParseIfMatch(header.ToString(), out expected)
-            ? null
-            : Problem(statusCode: StatusCodes.Status412PreconditionFailed, title: "The job was modified by another request.");
+        if (!Request.Headers.TryGetValue("If-Match", out var header) || string.IsNullOrWhiteSpace(header.ToString())) return null;
+        return JobApiSupport.TryParseIfMatch(header.ToString(), out var version) ? version : uint.MaxValue;
     }
 
     private IActionResult Coded(string code, string title) => Problem(statusCode: StatusCodes.Status409Conflict, title: title,

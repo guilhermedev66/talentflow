@@ -60,7 +60,7 @@ public sealed class JobStageService(ApplicationDbContext db, TimeProvider time)
             }
             if (visibleToCandidate is { } v) stage.SetVisibleToCandidate(v);
             return Task.FromResult<JobStage?>(stage);
-        }, afterSave: null);
+        }, afterSave: null, stageId);
 
     public async Task<StageResult> RemoveAsync(Guid orgId, Guid jobId, Guid stageId, uint? ifMatch, Guid actor, string? ip, CancellationToken ct) =>
         await RunAsync(orgId, jobId, ifMatch, actor, ip, "job.stage.removed", ct, async (job, stages) =>
@@ -77,7 +77,7 @@ public sealed class JobStageService(ApplicationDbContext db, TimeProvider time)
             await db.SaveChangesAsync(ct);                       // phase 1: delete and park the later stages
             foreach (var s in later) s.SetOrder(s.Order - TempShift - 1);
             return stage;
-        }, afterSave: null);
+        }, afterSave: null, stageId);
 
     public async Task<StageResult> ReorderAsync(Guid orgId, Guid jobId, IReadOnlyList<Guid> stageIds, uint? ifMatch, Guid actor, string? ip, CancellationToken ct) =>
         await RunAsync(orgId, jobId, ifMatch, actor, ip, "job.stage.reordered", ct, async (job, stages) =>
@@ -103,7 +103,7 @@ public sealed class JobStageService(ApplicationDbContext db, TimeProvider time)
         || await db.Evaluations.AnyAsync(e => e.StageId == stageId, ct);
 
     private async Task<StageResult> RunAsync(Guid orgId, Guid jobId, uint? ifMatch, Guid actor, string? ip, string auditAction, CancellationToken ct,
-        Func<Job, List<JobStage>, Task<JobStage?>> mutate, Func<Task>? afterSave)
+        Func<Job, List<JobStage>, Task<JobStage?>> mutate, Func<Task>? afterSave, Guid? stageId = null)
     {
         var now = time.GetUtcNow();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -114,11 +114,12 @@ public sealed class JobStageService(ApplicationDbContext db, TimeProvider time)
         if (!await db.Organizations.AnyAsync(o => o.Id == orgId && o.IsActive, ct)
             || !await db.Memberships.AnyAsync(m => m.OrganizationId == orgId && m.UserId == actor && m.RemovedAt == null, ct))
             return Fail(StageOutcome.NotFound);
+        var stages = await db.JobStages.Where(s => s.JobId == jobId).OrderBy(s => s.Order).ToListAsync(ct);
+        if (stageId is { } sid && stages.All(s => s.Id != sid)) return Fail(StageOutcome.NotFound);   // stage not in this job: 404 before 428/412/409
         if (ifMatch is null) return Fail(StageOutcome.PreconditionRequired);
         if (job.RowVersion != ifMatch) return Fail(StageOutcome.PreconditionFailed);
         if (job.Status is not (JobStatus.Draft or JobStatus.Paused)) return Fail(StageOutcome.NotConfigurable);
 
-        var stages = await db.JobStages.Where(s => s.JobId == jobId).OrderBy(s => s.Order).ToListAsync(ct);
         JobStage? changed;
         try { changed = await mutate(job, stages); }
         catch (StageInUseException) { return Fail(StageOutcome.StageInUse); }

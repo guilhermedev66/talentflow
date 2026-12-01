@@ -1214,15 +1214,22 @@ namespace TalentFlow.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("JobId")
-                        .IsUnique()
-                        .HasDatabaseName("IX_JobStages_OneHired")
-                        .HasFilter("\"Kind\" = 'Hired'");
-
                     b.HasIndex("OrganizationId");
 
                     b.HasIndex("JobId", "Order")
                         .IsUnique();
+
+                    b.HasIndex(new[] { "JobId" }, "IX_JobStages_OneApplication")
+                        .IsUnique()
+                        .HasFilter("\"Kind\" = 'Application'");
+
+                    b.HasIndex(new[] { "JobId" }, "IX_JobStages_OneHired")
+                        .IsUnique()
+                        .HasFilter("\"Kind\" = 'Hired'");
+
+                    b.HasIndex(new[] { "JobId" }, "IX_JobStages_OneOffer")
+                        .IsUnique()
+                        .HasFilter("\"Kind\" = 'Offer'");
 
                     b.ToTable("JobStages");
                 });

@@ -70,7 +70,7 @@ public sealed class PipelineService(ApplicationDbContext db, TimeProvider time)
         var app = await db.Applications.FromSqlInterpolated($"""
                 SELECT *, xmin FROM "Applications" WHERE "Id" = {applicationId} AND "JobId" = {jobId} AND "OrganizationId" = {orgId} FOR UPDATE
                 """).FirstOrDefaultAsync(ct);
-        if (app is null) return new(PipelineOutcome.NotFound, null);
+        if (app is null || app.IsOwnedBy(actor)) return new(PipelineOutcome.NotFound, null);   // own application (candidate later made a member): uniform 404
 
         if (ifMatch is null) return new(PipelineOutcome.PreconditionRequired, null);
         if (app.RowVersion != ifMatch) return new(PipelineOutcome.PreconditionFailed, null);

@@ -48,6 +48,9 @@ public sealed class JobApplication : ITenantEntity
     public Guid JobId { get; private set; }
     public Guid OrganizationId { get; private set; }
     public Guid CandidateUserId { get; private set; }
+
+    /// <summary>True when <paramref name="userId"/> is the candidate who owns this application (recruiter routes must treat it as absent).</summary>
+    public bool IsOwnedBy(Guid userId) => CandidateUserId == userId;
     public ApplicationStatus Status { get; private set; }
     public DateTimeOffset AppliedAt { get; private set; }
     public DateTimeOffset? WithdrawnAt { get; private set; }
@@ -124,6 +127,9 @@ public sealed class JobApplication : ITenantEntity
         var needsReason = distance < 0 || distance > 1;
         if (needsReason && (reason is null || !ReasonCodes.IsMove(reason.Value))) throw new ApplicationValidationException("reasonCode", "A valid reason is required for this move.");
         if (reason is { } r && !ReasonCodes.IsMove(r)) throw new ApplicationValidationException("reasonCode", "The reason is not valid for a move.");
+        // The reason must match the direction: FastTrack only for skipping ahead (more than one stage), Correction only for going back one.
+        if (distance > 1 && reason != ReasonCode.FastTrack) throw new ApplicationValidationException("reasonCode", "Skipping stages requires the FastTrack reason.");
+        if (distance == -1 && reason != ReasonCode.Correction) throw new ApplicationValidationException("reasonCode", "Going back requires the Correction reason.");
         return Record(current.Id, target.Id, ApplicationStatus.Active, ApplicationStatus.Active, byUserId, now, reason, note, ApplicationEventType.StageChanged, target.Id, advanceStage: target.Id);
     }
 

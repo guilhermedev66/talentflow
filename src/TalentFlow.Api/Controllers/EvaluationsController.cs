@@ -38,7 +38,8 @@ public abstract class FeedbackControllerBase(ApplicationDbContext db, TimeProvid
         ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { [field] = [message] }));
 
     /// <summary>Resolves job and application and re-validates organization and actor membership. A miss anywhere is a uniform 404.</summary>
-    protected async Task<(FeedbackContext? Context, IActionResult? Error)> ResolveAsync(Guid orgId, Guid jobId, Guid applicationId, bool lockShared, CancellationToken ct)
+    protected async Task<(FeedbackContext? Context, IActionResult? Error)> ResolveAsync(Guid orgId, Guid jobId, Guid applicationId, bool lockShared, CancellationToken ct,
+        bool hideOwnApplication = true)
     {
         var actor = UserId();
         Job? job;
@@ -62,7 +63,9 @@ public abstract class FeedbackControllerBase(ApplicationDbContext db, TimeProvid
                     """).AsNoTracking().FirstOrDefaultAsync(ct);
         else
             app = await Db.Applications.AsNoTracking().FirstOrDefaultAsync(a => a.Id == applicationId && a.JobId == jobId && a.OrganizationId == orgId, ct);
-        if (app is null) return (null, Missing());
+        // The candidate's own application is absent for every recruiter route (uniform 404). Only the two create routes opt out: they answer
+        // their documented 409 conflict_of_interest right after this call.
+        if (app is null || (hideOwnApplication && app.IsOwnedBy(actor))) return (null, Missing());
         return (new FeedbackContext(job, app, role == OrganizationRole.OrganizationAdmin), null);
     }
 
@@ -127,7 +130,7 @@ public sealed class EvaluationsController(ApplicationDbContext db, TimeProvider 
         {
             var recommendation = JobApiSupport.ParseEnum<Recommendation>(request.Recommendation, "recommendation");
             await using var tx = await Db.Database.BeginTransactionAsync(ct);
-            var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: true, ct);
+            var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: true, ct, hideOwnApplication: false);
             if (ctx is null) return error!;
             if (ctx.Job.Status == JobStatus.Archived) return Conflict("job_archived", "The job is archived.");
             if (request.StageId == Guid.Empty || !await Db.JobStages.AnyAsync(s => s.Id == request.StageId && s.JobId == jobId, ct)) return Missing();

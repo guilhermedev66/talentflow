@@ -20,14 +20,15 @@ public sealed class PipelineController(ApplicationDbContext db) : ControllerBase
 {
     private const int MaxPageSize = 50, MaxDepth = 1000, CountCap = 1000;
 
-    public sealed record Card(Guid ApplicationId, string? FullName, string? City, DateTimeOffset AppliedAt, DateTimeOffset StageEnteredAt, string Status);
+    public sealed record Card(Guid ApplicationId, string? FullName, string? Headline, string? City, string? State, string? Country, DateTimeOffset AppliedAt,
+        DateTimeOffset StageEnteredAt, string Status);
     public sealed record StageColumn(Guid Id, string Name, int Order, string Kind, bool VisibleToCandidate, int Count, bool CountCapped, bool HasMore,
         IReadOnlyList<Card> Cards);
     public sealed record KanbanResponse(IReadOnlyList<StageColumn> Stages, int Page, int PageSize);
 
     [HttpGet, EnableRateLimiting("pipeline-read")]
     public async Task<IActionResult> Kanban(Guid jobId, [FromQuery] string? status, [FromQuery] DateTimeOffset? from, [FromQuery] DateTimeOffset? to,
-        CancellationToken ct, [FromQuery] int page = 1, [FromQuery] int pageSize = 20)
+        [FromQuery] string? sort, [FromQuery] string? minScore, CancellationToken ct, [FromQuery] int page = 1, [FromQuery] int pageSize = 20)
     {
         if (!await db.Jobs.AsNoTracking().AnyAsync(j => j.Id == jobId, ct)) return Missing();
         if (page < 1) return Invalid("page", "page must be at least 1.");
@@ -36,10 +37,16 @@ public sealed class PipelineController(ApplicationDbContext db) : ControllerBase
         var statusFilter = ApplicationStatus.Active;
         if (!string.IsNullOrWhiteSpace(status))
         {
-            var text = status.Trim();
-            if (char.IsDigit(text[0]) || !Enum.TryParse<ApplicationStatus>(text, ignoreCase: true, out statusFilter) || !Enum.IsDefined(statusFilter))
-                return Invalid("status", "status is invalid.");
+            if (!JobApiSupport.TryParseNamedEnum(status, out statusFilter)) return Invalid("status", "status is invalid.");
         }
+        // Ordering allowlist: dates only. Never by (or filtered on) evaluations, scores or recommendations (anti-anchoring).
+        var byApplied = false;
+        if (sort is not null)
+        {
+            if (string.Equals(sort, "appliedAt", StringComparison.OrdinalIgnoreCase)) byApplied = true;
+            else if (!string.Equals(sort, "stageEnteredAt", StringComparison.OrdinalIgnoreCase)) return Invalid("sort", "sort is invalid.");
+        }
+        if (minScore is not null) return Invalid("minScore", "minScore is not supported.");
         if (from is not null && to is not null && from > to) return Invalid("from", "from cannot be after to.");
 
         db.Database.SetCommandTimeout(TimeSpan.FromSeconds(5));
@@ -64,13 +71,13 @@ public sealed class PipelineController(ApplicationDbContext db) : ControllerBase
             var rows = total == 0
                 ? []
                 : await Filtered().Where(a => a.CurrentStageId == stage.Id)
-                    .OrderByDescending(a => a.StageEnteredAt).ThenByDescending(a => a.AppliedAt).ThenBy(a => a.Id)
+                    .OrderByDescending(a => byApplied ? a.AppliedAt : a.StageEnteredAt).ThenByDescending(a => byApplied ? a.StageEnteredAt : a.AppliedAt).ThenBy(a => a.Id)
                     .Skip((page - 1) * pageSize).Take(pageSize + 1)
                     .Select(a => new { a.Id, a.CoreSnapshot, a.AppliedAt, a.StageEnteredAt, a.Status }).ToListAsync(ct);
             var cards = rows.Take(pageSize).Select(a =>
             {
-                var (name, city) = CoreSummary(a.CoreSnapshot);
-                return new Card(a.Id, name, city, a.AppliedAt, a.StageEnteredAt, a.Status.ToString());
+                var core = CoreSummary(a.CoreSnapshot);
+                return new Card(a.Id, core.FullName, core.Headline, core.City, core.State, core.Country, a.AppliedAt, a.StageEnteredAt, a.Status.ToString());
             }).ToList();
             columns.Add(new StageColumn(stage.Id, stage.Name, stage.Order, stage.Kind.ToString(), stage.VisibleToCandidate,
                 Math.Min(total, CountCap), total > CountCap, rows.Count > pageSize, cards));
@@ -84,15 +91,15 @@ public sealed class PipelineController(ApplicationDbContext db) : ControllerBase
     private IActionResult Invalid(string field, string message) =>
         ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { [field] = [message] }));
 
-    private static (string? FullName, string? City) CoreSummary(string coreJson)
+    private static (string? FullName, string? Headline, string? City, string? State, string? Country) CoreSummary(string coreJson)
     {
         try
         {
             using var document = JsonDocument.Parse(coreJson);
             string? Text(string name) => document.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
                 ? value.GetString() : null;
-            return (Text("fullName"), Text("city"));
+            return (Text("fullName"), Text("headline"), Text("city"), Text("state"), Text("country"));
         }
-        catch (JsonException) { return (null, null); }
+        catch (JsonException) { return (null, null, null, null, null); }
     }
 }

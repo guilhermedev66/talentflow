@@ -9,10 +9,20 @@ public static class JobApiSupport
     /// <summary>Parses a named enum value (case-insensitive). Numeric strings and undefined values are rejected.</summary>
     public static T ParseEnum<T>(string? value, string field) where T : struct, Enum
     {
-        if (string.IsNullOrWhiteSpace(value) || char.IsDigit(value.Trim()[0]) || value.Trim()[0] == '-'
-            || !Enum.TryParse<T>(value.Trim(), ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
-            throw new JobValidationException(field, $"{field} is invalid.");
+        if (!TryParseNamedEnum<T>(value, out var parsed)) throw new JobValidationException(field, $"{field} is invalid.");
         return parsed;
+    }
+
+    /// <summary>
+    /// The single strict enum parser: the text must start with an ASCII letter (so "1", "-1", "+1" and every other numeric form are
+    /// rejected before <see cref="Enum.TryParse{TEnum}(string?, bool, out TEnum)"/> can accept them) and name a defined member.
+    /// </summary>
+    public static bool TryParseNamedEnum<T>(string? value, out T parsed) where T : struct, Enum
+    {
+        parsed = default;
+        var text = value?.Trim();
+        return !string.IsNullOrEmpty(text) && char.IsAsciiLetter(text[0])
+            && Enum.TryParse(text, ignoreCase: true, out parsed) && Enum.IsDefined(parsed);
     }
 
     public static T? ParseOptionalEnum<T>(string? value, string field) where T : struct, Enum =>

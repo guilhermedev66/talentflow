@@ -287,9 +287,9 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasOne<Job>().WithMany().HasForeignKey(x => x.JobId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.JobId, x.Order }).IsUnique();
-            e.HasIndex(x => x.JobId).IsUnique().HasFilter("\"Kind\" = 'Application'").HasDatabaseName("IX_JobStages_OneApplication");
-            e.HasIndex(x => x.JobId).IsUnique().HasFilter("\"Kind\" = 'Offer'").HasDatabaseName("IX_JobStages_OneOffer");
-            e.HasIndex(x => x.JobId).IsUnique().HasFilter("\"Kind\" = 'Hired'").HasDatabaseName("IX_JobStages_OneHired");
+            e.HasIndex(x => x.JobId, "IX_JobStages_OneApplication").IsUnique().HasFilter("\"Kind\" = 'Application'");
+            e.HasIndex(x => x.JobId, "IX_JobStages_OneOffer").IsUnique().HasFilter("\"Kind\" = 'Offer'");
+            e.HasIndex(x => x.JobId, "IX_JobStages_OneHired").IsUnique().HasFilter("\"Kind\" = 'Hired'");
         });
         builder.Entity<ApplicationMovement>(e =>
         {

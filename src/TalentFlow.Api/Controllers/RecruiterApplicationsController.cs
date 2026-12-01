@@ -55,7 +55,7 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
         ApplicationStatus? statusFilter = null;
         if (!string.IsNullOrWhiteSpace(status))
         {
-            if (!Enum.TryParse<ApplicationStatus>(status.Trim(), ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed) || char.IsDigit(status.Trim()[0]))
+            if (!JobApiSupport.TryParseNamedEnum<ApplicationStatus>(status, out var parsed))
                 return Invalid("status", "status is invalid.");
             statusFilter = parsed;
         }
@@ -86,7 +86,7 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
     {
         if (!await JobExistsAsync(jobId, ct)) return Missing();
         var found = await queries.GetRecruiterResumeAsync(jobId, id, ct);
-        if (found is null) return Missing();
+        if (found is null || found.Application.IsOwnedBy(UserId())) return Missing();   // own application: uniform 404
         var app = found.Application;
 
         // Only the visibility flag of the profile is read, never its content (the snapshot is the single source of truth).
@@ -125,7 +125,7 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
     {
         if (!await JobExistsAsync(jobId, ct)) return Missing();
         var found = await queries.GetRecruiterResumeAsync(jobId, id, ct);
-        if (found is null) return Missing();
+        if (found is null || found.Application.IsOwnedBy(UserId())) return Missing();   // own application: uniform 404
         var (app, resume) = (found.Application, found.Resume);
 
         // Retention, malware status (Clean only; Skipped only outside Production by explicit configuration): no detail about why.

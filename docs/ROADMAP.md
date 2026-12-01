@@ -9,7 +9,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M2 Candidate Profiles | PASS com ressalvas (2026-11-30) | CRUD de perfil; upload validado; privacidade |
 | M3 Jobs | PASS com ressalvas (2026-11-30) | máquina de estados da vaga; busca/filtros |
 | M4 Applications | PASS com ressalvas (2026-11-30) | sem duplicidade (índice único); concorrência; desistência |
-| M5 Pipeline | IMPLEMENTADO, GATE PENDENTE (sem testes adversariais nem code review) | transições validadas; histórico; audit |
+| M5 Pipeline | PASS parcial (2026-12-01): adversarial + correções verificados; FALTA revisão de código independente (Antigravity, após 14h) | transições validadas; histórico; audit |
 | M6 Assessments | pendente | questionários versionados |
 | M7 Interviews & Notifications | pendente | conflito de horários; outbox |
 | M8 Analytics & Admin | pendente | métricas só de dados reais |
@@ -97,3 +97,8 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 4. Depois: M6 Assessments, M7 Interviews & Notifications, M8 Analytics & Admin (inclui exclusão/anonimização e expurgo), M9 Hardening (OPTIONALs abertos de M1-M5, validar ClamAV real, CI), M10 Angular, M11 Handoff para o Orca (docs/FRONTEND_HANDOFF.md).
 **Pendências de produto para o dono decidir:** (i) vagas afirmativas PCD são rejeitadas pela heurística de termos sensíveis; (ii) download de currículo não depende da visibilidade do perfil; (iii) validar ClamAV real (`docker compose --profile scan`); (iv) criar o repositório remoto para rodar a CI (NOT RUN até hoje).
 **Limites de agentes:** Codex quase no limite semanal (~19% às 13:27); usar Claude Fallback (implementação) e Antigravity (testes/revisão). Textos digitados nos terminais dos agentes não são instruções do orquestrador. `maestri ask` costuma voltar antes de o agente terminar: conferir com `maestri check` e não rodar build/test enquanto um agente roda os dele.
+
+## Evidência M5
+- Testes adversariais independentes (Antigravity, `Adversarial/M5`, 48 testes): 7 findings confirmados (`QA_REPORT.md` seção M5): ADV-001 BLOCKER (candidato que virou membro lia dados internos, movia e contratava a própria candidatura), ADV-002..007 IMPORTANT (enum com `+`, reasonCode vs direção, ordem 404/428/412, 2 de 3 índices únicos de JobStages ausentes no Postgres, contrato de resposta das etapas, campos/ordenação do Kanban).
+- Correções (Claude Fallback, testes não editados; Codex sem cota): 48/48 adversariais passam. Validação do orquestrador: build 0 avisos; Architecture 9/9, Unit 441 (+2 skip), Integration 299/299 (2 rodadas). Migration nova `FixJobStageUniqueIndexesM5`.
+- Ressalvas abertas: revisão de código independente do diff de correção NÃO feita (pendente Antigravity); OPTIONAL M5-OPT-001..003 (400 vs 404 em `stages/order`, displayName nulo em respostas de criação, Kanban sem janela única) para o M9; CI NOT RUN.
