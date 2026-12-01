@@ -9,8 +9,8 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M2 Candidate Profiles | PASS com ressalvas (2026-11-30) | CRUD de perfil; upload validado; privacidade |
 | M3 Jobs | PASS com ressalvas (2026-11-30) | máquina de estados da vaga; busca/filtros |
 | M4 Applications | PASS com ressalvas (2026-11-30) | sem duplicidade (índice único); concorrência; desistência |
-| M5 Pipeline | PASS parcial (2026-12-01): adversarial + correções verificados; FALTA revisão de código independente (Antigravity, após 14h) | transições validadas; histórico; audit |
-| M6 Assessments | IMPLEMENTADO (2026-12-01), gate de segurança PENDENTE (testes adversariais independentes + revisão de código) | questionários versionados e imutáveis; atribuição; cronômetro no servidor; nota só informativa |
+| M5 Pipeline | PASS com ressalvas (2026-12-01) | transições validadas; histórico; audit |
+| M6 Assessments | PASS com ressalvas (2026-12-01) | questionários versionados e imutáveis; atribuição; cronômetro no servidor; nota só informativa |
 | M7 Interviews & Notifications | pendente | conflito de horários; outbox |
 | M8 Analytics & Admin | pendente | métricas só de dados reais |
 | M9 Hardening | pendente | regressão, segurança, performance |
@@ -110,3 +110,8 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 ## Pendências do M6 registradas para o M9 (de docs/security/M6_CODE_REVIEW.md)
 - O1: `GET /api/candidates/me/assessments` roda a expiração global (até 50 linhas, cross-tenant) a cada leitura; escopar ao `userId` do chamador e deixar o sweep global só no `AssessmentExpiryService`.
 - O5: `CandidateAssessmentQueries.ExportOwnAsync` faz 4 consultas por atribuição enviada (N+1, sem `SetCommandTimeout`; mitigado pelo rate limit `candidate-export` 3/h); e o teto de 200 atribuições abertas por organização não é serializado entre candidaturas distintas (trade-off aceito para não travar `Organizations` depois de `Job`/`Application`).
+
+## Fechamento M5 e M6 (2026-12-01)
+- M5: 7 findings adversariais (1 BLOCKER) + 2 IMPORTANT da revisão de código corrigidos e reverificados por agente independente.
+- M6: design review (4 BLOCKER + 7 IMPORTANT), adversarial (1 BLOCKER + 4 IMPORTANT), code review (2 IMPORTANT) corrigidos; reverificação final `2d0605e`: 0 BLOCKER, 0 IMPORTANT (`M6_CODE_REVIEW.md`). Evidência do orquestrador: build 0 avisos; Architecture 9/9, Unit 458 (+2 skip), Integration 353/353 (2 rodadas).
+- Ressalvas abertas (NÃO declaradas como cobertas): M5 OPTIONAL O2/M5-OPT-001..003; M6 O1 (expiração global cross-tenant em GET do candidato), O5 (N+1 no export; teto de atribuições sem lock global), O6 (TakesQuestionnaire em archive/retire/discard), O7 (FOR NO KEY UPDATE em Organizations + precisão em SECURITY.md:153); rate limits em memória; CI NOT RUN; ClamAV real não exercitado; sem alegar conformidade integral com a LGPD.

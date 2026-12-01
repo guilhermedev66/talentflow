@@ -126,3 +126,43 @@ Popular 99 questionários não arquivados na org e disparar 3 `POST /api/organiz
 #### O5 — N+1 em `CandidateAssessmentQueries.ExportOwnAsync` e teto de 200 atribuições abertas sem lock global
 - **Arquivos:** `src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs:197-211` e `src/TalentFlow.Infrastructure/Services/AssessmentAssignmentService.cs:81-83`.
 - **Detalhe:** `ExportOwnAsync` executa 4 consultas por atribuição submetida dentro de um loop `foreach` sem `SetCommandTimeout(5s)` (mitigado pelo rate limit `candidate-export` 3/h); e o teto de 200 atribuições abertas por organização (`MaxOpenAssignmentsPerOrganization`) não serializa atribuições concorrentes sobre candidaturas distintas (trade-off aceitável para evitar adquirir `Organizations FOR UPDATE` após `Job`/`Application` ou criar contenção global em `AssignAsync`, mas vale manter documentado).
+
+
+---
+
+## Reverificação 2d0605e
+
+**Escopo:** revisão final somente leitura de `git show 2d0605e -- src/ docs/` cruzada com todas as rotas do M6 (incluindo clonagem e `POST /api/candidates/me/data-export`), com a matriz global de locks e FKs de M1–M6 (`AuthService`, `OrganizationsController`, `JobsController`, `ApplicationDbContext`) e com `docs/SECURITY.md` e `docs/API_CONTRACTS.md`. Nenhum arquivo em `src/` ou `tests/` foi alterado; `dotnet` não foi executado.
+
+### Veredito
+
+- **PASS (0 `BLOCKER`, 0 `IMPORTANT`, 2 `OPTIONAL` novos).**
+- **I1 (vazamento de gabarito por versão irmã clonada + TOCTOU em `CreateDraft`):** **FECHADO**, sem bypass residual.
+- **I2 (corrida no teto de 100 questionários por organização em `CreateAsync`):** **FECHADO**, sem risco de deadlock com M1–M6.
+- **Bônus fechados em `2d0605e`:** **O2** (`404` antes de `400` em `ApplicationAssessmentsController.List:51-55` e `CandidateAssessmentsController.Submit:83-87`, + rejeição de `char.IsControl` em `Idempotency-Key` no domínio `Assignments.cs:106`), **O3** (`Questionnaire.ArchivedAt` rejeitado com `409 questionnaire_archived` em `ReplaceDraftAsync:88` e `PublishAsync:125,161`, mantendo `RetireAsync`/`DiscardDraftAsync` operacionais) e **O4** (`CS9107` removido em `ApplicationAssessmentsController.cs:24,96`). **O1** e **O5** foram formalmente registrados como pendências para o M9 em `docs/ROADMAP.md`.
+- **RBAC:** **zero regressão** (políticas `OrganizationRouteMember`, `OrganizationRouteAdmin` e `Roles = "Candidate"` intactas; revalidações pós-lock reforçadas em `CreateAsync`, `CreateDraftAsync` e `ReplaceDraftAsync`).
+
+### Matriz de verificação de `2d0605e`
+
+| Verificação | Status | Evidência concreta |
+|---|---|---|
+| **I1 — Isolamento de gabarito/enunciados/opções/pontos/nota em TODAS as versões irmãs** | **FECHADO** | Regra centralizada em `src/TalentFlow.Infrastructure/Services/AssessmentAccessRules.cs:14-24` (`TakesQuestionnaireAsync` e `TakesQuestionnaireOfVersionAsync`), verificando qualquer atribuição do ator vinculada a qualquer versão do mesmo `QuestionnaireId` sob o filtro de tenant da organização. Aplicada em: `QuestionnairesController.GetVersion:114` (`404`), `QuestionnaireService.CreateDraftAsync:57` (sob `Questionnaire FOR UPDATE` — fecha o TOCTOU contra `AssignAsync`, que segura `Questionnaire FOR SHARE`), `QuestionnaireService.ReplaceDraftAsync:85` (sob `Questionnaire FOR SHARE → Version FOR UPDATE`), `AssessmentAssignmentService.AssignAsync:63` (sob `Questionnaire FOR SHARE`) e `ApplicationAssessmentsController.Get:73` (`TakesQuestionnaireOfVersionAsync`). |
+| **Varredura de bypass residual (clonagem, listagens, candidato, export LGPD)** | **SEM BYPASS** | Conferidas todas as rotas que referenciam entidades M6 (`QuestionnairesController`, `ApplicationAssessmentsController`, `CandidateAssessmentsController`, `CandidateDataRightsController`): `GET /questionnaires`, `GET /questionnaires/{id}`, `POST /archive`, `POST /publish`, `POST /retire`, `DELETE /versions/{vId}` e `GET .../applications/{app}/assessments` nunca retornam enunciados, opções, `isCorrect`, `points`, respostas ou nota. Rotas de candidato (`/api/candidates/me/assessments/**`) usam DTOs explícitos sem `IsCorrect`/`Points`/`ObjectiveScore`/`VersionId`/`OrganizationId` e só retornam perguntas em `InProgress`. `POST /api/candidates/me/data-export` (`CandidateAssessmentQueries.ExportOwnAsync:197-211`) exporta exclusivamente atribuições `Submitted` do próprio `userId`, contendo apenas `Prompt`, `Kind`, texto das opções efetivamente marcadas pelo próprio candidato e `Text` livre — nunca `Pending`/`InProgress`, nunca opções não marcadas, nunca `IsCorrect`, `Points` ou `AssessmentResult`. |
+| **I2 — Teto de 100 questionários com `Organizations FOR UPDATE` e análise de deadlock (M1–M6)** | **FECHADO (sem deadlock)** | `QuestionnaireService.CreateAsync:31-35` adquire `SELECT * FROM "Organizations" WHERE "Id" = {orgId} AND "IsActive" = TRUE FOR UPDATE` como **primeiro** lock da transação, revalida `ActorAllowedAsync` e conta `Questionnaires` não arquivados sob o lock (idêntico a `JobsController.Create:94` e `OrganizationsController.LockOrganizationAsync:155`). Análise do grafo de espera em M1–M6 (incluindo FKs implícitas `FOR KEY SHARE`): (1) quando `CreateAsync` aguarda `Organizations(orgId)`, ainda não detém nenhum lock (impossível formar ciclo); (2) após deter `Organizations(orgId) FOR UPDATE`, `SaveChangesAsync` adquire apenas `FOR KEY SHARE` em `AspNetUsers(actor)` (FK `Questionnaires.CreatedByUserId`); as únicas transações que tomam `AspNetUsers FOR UPDATE` são `AuthService` (`RefreshAsync`, `LogoutAsync`, `LogoutAllAsync`, que não tocam `Organizations`) e `OrganizationsController.Create` (que insere uma `Organization` recém-criada e invisível, nunca tocando `Organizations` existentes); (3) transações M3–M6 que tomam `Job`/`Application`/`Questionnaire`/`Version` só executam `INSERT`s com FK em `Organizations(orgId)` no `SaveChangesAsync` final e nunca tomam outro lock após isso, enquanto `CreateAsync` nunca trava `Job`/`Application`/`Questionnaire`/`Version` existentes. Grafo acíclico. |
+| **RBAC vs `docs/API_CONTRACTS.md`** | **CONFORME** | Sem afrouxamento: `archive`, `publish` e `retire` mantêm `[Authorize(Policy = "OrganizationRouteAdmin")]` + `ActorAllowedAsync(..., adminOnly: true)` pós-lock; rotas organizacionais mantêm `OrganizationRouteMember`; rotas do candidato mantêm `[Authorize(Roles = "Candidate")]`. |
+
+### Achados da reverificação (`2d0605e`)
+
+- **BLOCKER:** **0**
+- **IMPORTANT:** **0**
+- **OPTIONAL:** **2**
+
+#### O6 — Defesa em profundidade nas mutações sem vazamento de conteúdo (`DiscardDraft`, `Publish`, `Retire`, `Archive`)
+- **Arquivos:** `src/TalentFlow.Infrastructure/Services/QuestionnaireService.cs:102-169`.
+- **Detalhe:** Nenhuma dessas quatro rotas devolve enunciados, opções, `isCorrect`, `points` ou nota (retornam apenas `204`, `VersionSummary` ou `{ id, archivedAt }`), e um membro que esteja fazendo o questionário já não consegue obter o `ETag` da versão via `GET`/`POST`/`PUT` (`404`). Ainda assim, para fechar também o conflito de interesse de governança (impedir um Admin/Recruiter participante do questionário de arquivá-lo, aposentá-lo ou descartar um rascunho irmão), pode-se opcionalmente adicionar `TakesQuestionnaireAsync` em `DiscardDraftAsync`, `ArchiveAsync` e `TransitionAsync`.
+
+#### O7 — `FOR NO KEY UPDATE` em `Organizations` (contenção) e precisão documental em `docs/SECURITY.md:153`
+- **Arquivos:** `src/TalentFlow.Infrastructure/Services/QuestionnaireService.cs:31`, `src/TalentFlow.Api/Controllers/JobsController.cs:94`, `docs/SECURITY.md:153`.
+- **Detalhe:**
+  1. Embora `Organizations FOR UPDATE` seja livre de deadlocks, ele bloqueia `FOR KEY SHARE` oriundos de `INSERT`s concorrentes em tabelas filhas com FK para `Organizations` (atribuições, respostas, movimentações, avaliações) durante `CreateAsync` e `JobsController.Create`. Em PostgreSQL, `FOR NO KEY UPDATE` manteria a serialização exata entre `CreateAsync`, `JobsController.Create` e `OrganizationsController.LockOrganizationAsync`, liberando `FOR KEY SHARE` concorrentes.
+  2. `docs/SECURITY.md:153` afirma genericamente `AspNetUsers is never locked` no resumo do M6; para precisão com o M1 (como já feito na linha 128), vale especificar "`AspNetUsers` is never locked outside `AuthService` and `OrganizationsController.Create`".
