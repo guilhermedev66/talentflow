@@ -26,7 +26,7 @@ public sealed record WithdrawResult(WithdrawOutcome Outcome, JobApplication? App
 /// client) only right before the tenant-scoped rows are written.
 /// </summary>
 public sealed class ApplicationService(ApplicationDbContext db, CandidateApplicationQueries queries, MembershipQueries memberships,
-    ICurrentTenant tenant, TimeProvider time, IConfiguration configuration)
+    ICurrentTenant tenant, TimeProvider time)
 {
     public static string BodyHash(string? coverLetter, bool shareContact, bool shareDetails) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"v1|{coverLetter?.Trim()}|{shareContact}|{shareDetails}")));
