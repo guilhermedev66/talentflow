@@ -194,3 +194,44 @@ Antes do claim de envio, promover para `Dead` qualquer linha presa em `Processin
 #### O5 — `RescheduleAsync` não revalida `HasConflictOfInterest` para participantes existentes
 - **Arquivo:** `src/TalentFlow.Infrastructure/Services/InterviewService.cs:107-112`.
 - **Detalhe:** Embora o M4 impeça um membro ativo de se candidatar a uma vaga da própria org, se alguém se candidatou antes de entrar na org e foi removido/readicionado em outro fluxo, `ValidateParticipantsAsync` bloqueia na criação mas `RescheduleAsync` não repete o check `db.Applications.AnyAsync(a => a.JobId == jobId && ids.Contains(a.CandidateUserId))`.
+
+
+---
+
+## Reverificação 02d4a69
+
+**Escopo:** revisão final somente leitura de `git show 02d4a69 -- src/ tests/ docs/`, auditando o fechamento de `I1..I6` (`M7-ADV-001..004` + `I5`/`I6`), busca por bypasses residuais em `MeetingUrl`, conflito de interesse nas demais rotas do M7, consistência do worker do outbox (`Processing`/lease/`Dead`), legitimidade da alteração no teste `The_worker_retries_with_backoff_dies_after_five_failures_and_never_touches_a_sent_row`, ordem global de locks (`SlotScope`/`PreferencesScope`) e ausência de regressão de RBAC. Nenhum arquivo em `src/` ou `tests/` foi alterado; `dotnet` não foi executado.
+
+### Veredito
+
+- **PASS (0 `BLOCKER`, 0 `IMPORTANT`, 2 `OPTIONAL` novos).**
+- **I1 (`M7-ADV-001`), I2 (`M7-ADV-002`), I3 (`M7-ADV-003`), I4 (`M7-ADV-004`), I5 e I6:** todos **FECHADOS sem regressão**.
+- **Bônus fechados em `02d4a69`:** **O3** (`InterviewsController.ViewAsync:119-120` agora oculta `Location`/`MeetingUrl` quando `!i.ShowsLogistics` e `InterviewService.TransitionAsync:146` checa `job.Status == JobStatus.Archived` em `CompleteAsync`), **O4** (`InvitationService.CreateAsync:25-36` valida `role` após `LockOrganizationAsync`/`IsAdminAsync` e usa `ExpiresAt <= now` alinhado a `IsUsable(now)`), **O5** (`InterviewService.RescheduleAsync:119` revalida `!competing` para participantes), além de `AdvisoryLocks.SlotScope` (`InterviewService.cs:204-213`) para serializar escritas concorrentes de slots em ordem crescente de `UserId` evitando `40P01`. (**O1** e **O2** registrados como pendências para o M9 em `docs/ROADMAP.md`.)
+- **RBAC:** **zero afrouxamento** em todas as rotas de M1–M7 (`OrganizationRouteAdmin` mantido em `/invitations` e `/members`, `OrganizationRouteMember` em `/interviews` e `/interviewers`, `Roles = "Candidate"` em `/api/candidates/me/interviews`, `[Authorize]` com `RecipientUserId == sub` em `/api/notifications`).
+
+### Matriz de verificação de `02d4a69`
+
+| Item | Status | Evidência concreta em `02d4a69` |
+|---|---|---|
+| **I1 (`M7-ADV-001`) — `MeetingUrlRules` (userinfo vazio / IP / IDN / parser confusion)** | **FECHADO** | `src/TalentFlow.Domain/Interviews/Interviews.cs:50-51` extrai a autoridade bruta entre `"https://"` e o primeiro `'/'`/`'?'`/`'#'` e rejeita qualquer `'@'` (fechando `https://@host`, `https://:@host` e `https://evil\@host`). Demais proteções mantidas: `https://` estrito, ASCII (`c <= 0x7E`), `HostNameType == Dns` + último rótulo não numérico (bloqueia IPv4/IPv6 literais, decimais, hex, octais, `127.1`, `[::ffff:127.0.0.1]`, `169.254.169.254`), `IsDefaultPort`, `BlockedSuffixes` e rejeição de rótulos `xn--`. |
+| **I2 (`M7-ADV-002`) — Ordem `404 → 428/412 → 409 → 400` em `Reschedule`** | **FECHADO** | `Interview.EnsureReschedulable()` (`Interviews.cs:91-95`) é chamado em `InterviewService.RescheduleAsync:108` **antes** de `inputFactory()` (`line 111`), garantindo `409 invalid_transition` / `409 limit_reached` antes de qualquer `400` de parsing do corpo. |
+| **I3 (`M7-ADV-003`) e O5 — Revalidação completa de participantes em `Reschedule`** | **FECHADO** | `InterviewService.RescheduleAsync:116-120` agora revalida em conjunto: `Memberships` (`OrganizationId == orgId && RemovedAt == null`), `Users` (`IsActive == true`) e ausência de candidatura concorrente na mesma vaga (`Applications.Any(a => a.JobId == jobId && participantIds.Contains(a.CandidateUserId))`), respondendo `400 participants` uniforme se qualquer participante não cumprir os 3 critérios. |
+| **I4 (`M7-ADV-004`) — Deduplicação e concorrência em `PUT /api/notifications/preferences`** | **FECHADO** | `NotificationsController.SetPreferences:49` rejeita tipos duplicados na requisição com `400`; `NotificationInboxService.SetPreferencesAsync:50-61` deduplica defensivamente e serializa por usuário sob `AdvisoryLocks.PreferencesScope` dentro de transação, eliminando tanto o `500` de `InvalidOperationException` quanto `23505` em `PUT`s concorrentes. |
+| **I5 — Conflito de interesse em TODAS as rotas de recrutador do M7** | **FECHADO** | `InterviewsController.List:52` e `Get:64` agora chamam `CompetesForJobAsync(jobId, applicationId, ct)` e devolvem `404` uniforme quando o ator possui candidatura na mesma vaga `jobId` (além do `404` de `ResolveAsync` para a própria candidatura). Conferência das demais rotas M7: `Create`/`Reschedule`/`Cancel`/`Complete` já checam `app.IsOwnedBy(actor)` (`404`) + `HasConflictOfInterestAsync` (`409 conflict_of_interest`); `GET /interviewers` expõe apenas `{ userId, displayName }` de membros ativos da org (sem dados de vaga/candidato/entrevista); `/api/notifications` filtra estritamente por `RecipientUserId == sub`. Zero bypass residual. |
+| **I6 — Worker do outbox (`Processing`/lease/`Dead`)** | **FECHADO** | `Dispatch.cs:114-126` promove para `Dead` (`LockedUntil = NULL`) qualquer linha em `Processing` com `LockedUntil < now AND Attempts >= 5` antes do claim, e restringe o `SELECT ... FOR UPDATE SKIP LOCKED` com `AND "Attempts" < 5`. `Sent` e `Dead` nunca são sobrescritos por updates tardios (`WHERE DeliveryStatus == Processing`). |
+| **Alteração em `The_worker_retries_with_backoff_dies_after_five_failures_and_never_touches_a_sent_row`** | **LEGÍTIMA** | Em `tests/TalentFlow.IntegrationTests/Interviews/InterviewsAndInvitationsTests.cs:518`, o teste reaproveita sinteticamente a mesma linha `Notification` (que acabara de sofrer 5 falhas, estando em `Dead` com `Attempts = 5`) para testar o caminho `Sent`. Antes de `02d4a69`, o reset só mudava `DeliveryStatus = Pending` deixando `Attempts = 5` — e só passava **porque** existia o bug `I6` (ausência de `AND "Attempts" < 5`). Adicionar `.SetProperty(n => n.Attempts, 0)` no reset sintético é totalmente legítimo e não mascara nenhum bug; a proteção de `Attempts >= 5` está coberta diretamente por `M7CodeReviewFollowupTests.A_notification_stuck_in_processing_after_the_fifth_attempt_is_marked_dead_not_sent_again`. |
+| **Locks (`SlotScope` e `PreferencesScope`)** | **CONFORME** | `AdvisoryLocks.SlotScope` (`0x4D370003`) e `PreferencesScope` (`0x4D370002`) são escopos disjuntos de `ApplyScope`/`FavoritesScope`/`AssessmentScope`/`InterviewScope`. Em `CreateAsync`/`RescheduleAsync`, `SlotScope` é adquirido sempre após `Organizations FOR SHARE → Job FOR SHARE → Application FOR UPDATE (→ Interview FOR UPDATE)` e em ordem estritamente crescente de `Guid` (`userIds.Distinct().Order()`), impossibilitando ciclos. |
+
+### Achados da reverificação (`02d4a69`)
+
+- **BLOCKER:** **0**
+- **IMPORTANT:** **0**
+- **OPTIONAL:** **2**
+
+#### O6 — Rejeitar barra invertida (`\`) em `MeetingUrlRules.Validate`
+- **Arquivo:** `src/TalentFlow.Domain/Interviews/Interviews.cs:46,50-51`.
+- **Detalhe:** Embora `https://evil.com\@meet.example.com` já seja bloqueado pela checagem de `'@'` na autoridade bruta, `https://meet.example.com\room` passa em `Uri.TryCreate` (que normaliza `\` para `/`) e retorna o texto original com `\` literal. Rejeitar `'\\'` na linha 46 elimina qualquer divergência de normalização entre clientes/navegadores.
+
+#### O7 — `FOR UPDATE SKIP LOCKED` no reaper de poison pills em `Dispatch.cs` e alinhamento da linha-resumo de locks em `docs/SECURITY.md`
+- **Arquivos:** `src/TalentFlow.Infrastructure/Notifications/Dispatch.cs:114-117` e `docs/SECURITY.md:181,185`.
+- **Detalhe:** (1) Sob múltiplos workers paralelos no mesmo instante, o `UPDATE` de promoção de `Processing` vencido para `Dead` (`Dispatch.cs:114-117`) pode ser expresso com `WHERE "Id" IN (SELECT "Id" ... FOR UPDATE SKIP LOCKED)` para evitar espera desnecessária entre instâncias (não causa deadlock nem duplicidade); (2) `SlotScope` já está documentado em `docs/SECURITY.md:185`, valendo apenas citá-lo na linha-resumo de ordem global (`line 181`) para manter o diagrama completo em um só lugar.
