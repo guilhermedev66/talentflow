@@ -515,7 +515,7 @@ public sealed class InterviewsAndInvitationsTests(PostgresFixture postgres) : Ad
 
         // Sent is final: a late failure cannot move it back.
         sender.Fail = false;
-        await InDbAsync(db => db.Notifications.Where(n => n.Id == id).ExecuteUpdateAsync(x => x.SetProperty(n => n.DeliveryStatus, DeliveryStatus.Pending).SetProperty(n => n.NextAttemptAt, DateTimeOffset.UtcNow.AddHours(-1))));
+        await InDbAsync(db => db.Notifications.Where(n => n.Id == id).ExecuteUpdateAsync(x => x.SetProperty(n => n.DeliveryStatus, DeliveryStatus.Pending).SetProperty(n => n.Attempts, 0).SetProperty(n => n.NextAttemptAt, DateTimeOffset.UtcNow.AddHours(-1))));   // synthetic reset: a row at the attempt cap is (correctly) never claimed again
         Assert.Equal(1, await worker.DispatchOnceAsync(CancellationToken.None));
         Assert.Equal(DeliveryStatus.Sent, await InDbAsync(db => db.Notifications.Where(n => n.Id == id).Select(n => n.DeliveryStatus).SingleAsync()));
         await Assert.ThrowsAsync<InvalidOperationException>(() => InDbAsync(async db =>

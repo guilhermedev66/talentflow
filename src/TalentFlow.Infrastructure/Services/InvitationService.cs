@@ -21,15 +21,15 @@ public sealed class InvitationService(ApplicationDbContext db, TimeProvider time
     public async Task<InvitationResult> CreateAsync(Guid orgId, Guid actor, string? email, string? role, string? ip, CancellationToken ct)
     {
         var now = time.GetUtcNow();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (!await LockOrganizationAsync(orgId, forUpdate: true, ct) || !await IsAdminAsync(orgId, actor, ct)) return new(InvitationOutcome.NotFound);   // 404 first
         // Only a Recruiter can be invited; Admin comes after the acceptance, through the existing role change.
         if (!string.Equals(role?.Trim(), nameof(OrganizationRole.Recruiter), StringComparison.OrdinalIgnoreCase))
             throw new InvitationValidationException("role", "role must be Recruiter.");
         const OrganizationRole parsed = OrganizationRole.Recruiter;
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        if (!await LockOrganizationAsync(orgId, forUpdate: true, ct) || !await IsAdminAsync(orgId, actor, ct)) return new(InvitationOutcome.NotFound);
         var (invitation, raw) = OrganizationInvitation.Create(orgId, actor, email, parsed, now);                      // 400 for the e-mail
 
-        await db.OrganizationInvitations.Where(i => i.OrganizationId == orgId && i.Status == InvitationStatus.Pending && i.ExpiresAt < now)
+        await db.OrganizationInvitations.Where(i => i.OrganizationId == orgId && i.Status == InvitationStatus.Pending && i.ExpiresAt <= now)
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.Status, InvitationStatus.Expired), ct);
         if (await db.OrganizationInvitations.CountAsync(i => i.Status == InvitationStatus.Pending, ct) >= InvitationLimits.MaxPendingPerOrganization)
             return new(InvitationOutcome.Conflict, null, "limit_reached");

@@ -115,3 +115,8 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 - M5: 7 findings adversariais (1 BLOCKER) + 2 IMPORTANT da revisão de código corrigidos e reverificados por agente independente.
 - M6: design review (4 BLOCKER + 7 IMPORTANT), adversarial (1 BLOCKER + 4 IMPORTANT), code review (2 IMPORTANT) corrigidos; reverificação final `2d0605e`: 0 BLOCKER, 0 IMPORTANT (`M6_CODE_REVIEW.md`). Evidência do orquestrador: build 0 avisos; Architecture 9/9, Unit 458 (+2 skip), Integration 353/353 (2 rodadas).
 - Ressalvas abertas (NÃO declaradas como cobertas): M5 OPTIONAL O2/M5-OPT-001..003; M6 O1 (expiração global cross-tenant em GET do candidato), O5 (N+1 no export; teto de atribuições sem lock global), O6 (TakesQuestionnaire em archive/retire/discard), O7 (FOR NO KEY UPDATE em Organizations + precisão em SECURITY.md:153); rate limits em memória; CI NOT RUN; ClamAV real não exercitado; sem alegar conformidade integral com a LGPD.
+
+## Pendências do M7 registradas para o M9 (de docs/security/M7_CODE_REVIEW.md)
+- O1: `InterviewsController.List` e `CandidateInterviewQueries.ListOwnAsync` fazem uma consulta de participantes/Lead por entrevista (N+1 limitado a 50 por candidatura); carregar os participantes da página em uma só consulta (`interviewIds.Contains(...)`).
+- O2: faltam `[RequestSizeLimit]` (ex.: 32 KB) em `Interviews.Create/Reschedule` e em `Invitations.Create/Accept` (só `SetPreferences` tem); hoje valem o limite padrão do Kestrel e os DTOs pequenos.
+

@@ -49,6 +49,7 @@ public sealed class InterviewsController(ApplicationDbContext db, TimeProvider c
     {
         var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: false, ct);
         if (ctx is null) return error!;
+        if (await CompetesForJobAsync(jobId, applicationId, ct)) return Missing();
         var rows = await Db.Interviews.AsNoTracking().Where(i => i.ApplicationId == applicationId && i.JobId == jobId).OrderBy(i => i.StartsAt).ToListAsync(ct);
         var views = new List<InterviewView>();
         foreach (var i in rows) views.Add(await ViewAsync(i, ct));
@@ -60,6 +61,7 @@ public sealed class InterviewsController(ApplicationDbContext db, TimeProvider c
     {
         var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: false, ct);
         if (ctx is null) return error!;
+        if (await CompetesForJobAsync(jobId, applicationId, ct)) return Missing();
         var interview = await Db.Interviews.AsNoTracking().FirstOrDefaultAsync(i => i.Id == interviewId && i.ApplicationId == applicationId && i.JobId == jobId, ct);
         if (interview is null) return Missing();
         Response.Headers.ETag = AssessmentApiSupport.ETag(interview.RowVersion);
@@ -103,11 +105,19 @@ public sealed class InterviewsController(ApplicationDbContext db, TimeProvider c
         _ => this.ConflictCode(result.Code ?? "conflict")
     };
 
+    /// <summary>A member who is also a candidate of the same job (another application) reads nothing about the rivals' interviews (uniform 404), as for writes.</summary>
+    private Task<bool> CompetesForJobAsync(Guid jobId, Guid applicationId, CancellationToken ct)
+    {
+        var actor = this.UserId();
+        return Db.Applications.AsNoTracking().AnyAsync(a => a.JobId == jobId && a.CandidateUserId == actor && a.Id != applicationId, ct);
+    }
+
     private async Task<InterviewView> ViewAsync(Interview i, CancellationToken ct)
     {
         var participants = await (from p in Db.InterviewParticipants.AsNoTracking() join u in Db.Users.AsNoTracking() on p.UserId equals u.Id
                                   where p.InterviewId == i.Id orderby p.Role, u.DisplayName select new ParticipantView(u.Id, u.DisplayName, p.Role.ToString())).ToListAsync(ct);
-        return new InterviewView(i.Id, i.ApplicationId, i.StartsAt, i.EndsAt, i.DurationMinutes, i.Mode.ToString(), i.Location, i.MeetingUrl, i.Status.ToString(), i.Version, i.CreatedAt, participants);
+        return new InterviewView(i.Id, i.ApplicationId, i.StartsAt, i.EndsAt, i.DurationMinutes, i.Mode.ToString(), i.ShowsLogistics ? i.Location : null,
+            i.ShowsLogistics ? i.MeetingUrl : null, i.Status.ToString(), i.Version, i.CreatedAt, participants);
     }
 
     private static InterviewInput Parse(InterviewRequest? r, bool withParticipants)

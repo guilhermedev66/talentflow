@@ -32,6 +32,8 @@ public class MeetingUrlRulesTests
     [InlineData("https://foo.internal/a")]
     [InlineData("https://host.local/a")]
     [InlineData("https://intranet/meet")]
+    [InlineData("https://@meet.example.com/room")]
+    [InlineData("https://:@meet.example.com/room")]
     [InlineData("https://meet.example.com:8443/a")]
     [InlineData("https://xn--e1afmkfd.example.com/a")]
     [InlineData("https://meet.example.com/a‮b")]
@@ -150,6 +152,24 @@ public class InterviewStateMachineTests
         Assert.Null(i.RespondedAt);
         for (var n = 1; n < InterviewLimits.MaxReschedules; n++) i.Reschedule(T0.AddDays(3), 45, InterviewMode.Online, null, "https://meet.example.com/y", T0.AddHours(2));
         Assert.Equal("limit_reached", Assert.Throws<InterviewStateException>(() => i.Reschedule(T0.AddDays(3), 45, InterviewMode.Online, null, "https://meet.example.com/y", T0.AddHours(2))).Code);
+    }
+
+    [Fact]
+    public void EnsureReschedulable_is_the_state_part_and_runs_before_any_field_validation()
+    {
+        var cancelled = Make(); cancelled.Cancel(T0.AddHours(1));
+        Assert.Equal("invalid_transition", Assert.Throws<InterviewStateException>(() => cancelled.EnsureReschedulable()).Code);
+        var i = Make();
+        for (var n = 0; n < InterviewLimits.MaxReschedules; n++) i.Reschedule(T0.AddDays(3), 45, InterviewMode.Online, null, "https://meet.example.com/y", T0.AddHours(2));
+        Assert.Equal("limit_reached", Assert.Throws<InterviewStateException>(() => i.EnsureReschedulable()).Code);
+        Make().EnsureReschedulable();
+    }
+
+    [Fact]
+    public void A_closed_interview_shows_no_logistics()
+    {
+        var i = Make(); Assert.True(i.ShowsLogistics);
+        i.Cancel(T0.AddHours(1)); Assert.False(i.ShowsLogistics);
     }
 
     [Fact]

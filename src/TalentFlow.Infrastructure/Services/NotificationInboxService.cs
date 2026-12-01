@@ -48,7 +48,11 @@ public sealed class NotificationInboxService(ApplicationDbContext db, TimeProvid
     {
         var now = time.GetUtcNow();
         if (changes.Any(c => !NotificationTypes.IsOptional(c.Type) && !c.Enabled)) throw new ArgumentException("A critical notification cannot be turned off.");
-        foreach (var (type, enabled) in changes)
+        // One entry per type (the last one wins) and one writer per user at a time: two simultaneous PUTs never collide on the (UserId, Type) key.
+        var distinct = changes.GroupBy(c => c.Type).Select(g => g.Last()).ToList();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.LockUserAsync(AdvisoryLocks.PreferencesScope, userId, ct);
+        foreach (var (type, enabled) in distinct)
         {
             var existing = await db.NotificationPreferences.FirstOrDefaultAsync(p => p.UserId == userId && p.Type == type, ct);
             if (existing is null) db.NotificationPreferences.Add(new NotificationPreference(userId, type, enabled, now));
@@ -56,5 +60,6 @@ public sealed class NotificationInboxService(ApplicationDbContext db, TimeProvid
         }
         db.AuditEvents.Add(new AuditEvent(now, userId, null, "notification.preferences.updated", "User", userId.ToString(), ip));
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 }

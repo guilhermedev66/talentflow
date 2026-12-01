@@ -104,11 +104,18 @@ public sealed class NotificationDispatcher(ApplicationDbContext db, INotificatio
         var now = time.GetUtcNow();
         var lease = now + NotificationLimits.Lease;
         var batch = NotificationLimits.BatchSize;
+        var max = NotificationLimits.MaxAttempts;
+        // A row whose lease expired while it was on its LAST attempt is a poison pill (the worker died or hung on it): dead, never sent again.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "Notifications" SET "DeliveryStatus" = 'Dead', "LockedUntil" = NULL
+                WHERE "DeliveryStatus" = 'Processing' AND "LockedUntil" < {now} AND "Attempts" >= {max}
+                """, ct);
         var claimed = await db.Database.SqlQuery<Claim>($"""
                 UPDATE "Notifications" SET "DeliveryStatus" = 'Processing', "LockedUntil" = {lease}, "Attempts" = "Attempts" + 1
                 WHERE "Id" IN (
                     SELECT "Id" FROM "Notifications"
                     WHERE (("DeliveryStatus" IN ('Pending', 'Failed') AND "NextAttemptAt" <= {now}) OR ("DeliveryStatus" = 'Processing' AND "LockedUntil" < {now}))
+                      AND "Attempts" < {max}
                     ORDER BY "NextAttemptAt" LIMIT {batch} FOR UPDATE SKIP LOCKED)
                 RETURNING "Id", "RecipientUserId", "Type", "DedupeKey", "Attempts"
                 """).ToListAsync(ct);

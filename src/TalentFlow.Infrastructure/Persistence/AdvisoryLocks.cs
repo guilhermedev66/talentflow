@@ -14,6 +14,8 @@ public static class AdvisoryLocks
     public const int FavoritesScope = 0x4D340002;
     public const int AssessmentScope = 0x4D360001;
     public const int InterviewScope = 0x4D370001;
+    public const int PreferencesScope = 0x4D370002;
+    public const int SlotScope = 0x4D370003;
 
     public static async Task LockUserAsync(this DbContext db, int scope, Guid userId, CancellationToken ct)
     {

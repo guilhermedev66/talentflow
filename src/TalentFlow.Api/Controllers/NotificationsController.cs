@@ -46,7 +46,8 @@ public sealed class NotificationsController(NotificationInboxService inbox) : Co
             if (!NotificationTypes.IsOptional(type) && !enabled) return this.Invalid("preferences", "A critical notification cannot be turned off.");
             changes.Add((type, enabled));
         }
-        if (changes.Count == 0 || changes.Count > 20) return this.Invalid("preferences", "preferences are invalid.");
+        if (changes.Count == 0 || changes.Count > 20 || changes.Select(c => c.Item1).Distinct().Count() != changes.Count)
+            return this.Invalid("preferences", "preferences are invalid.");
         await inbox.SetPreferencesAsync(this.UserId(), changes, this.Ip(), ct);
         return Ok(await inbox.PreferencesAsync(this.UserId(), ct));
     }

@@ -45,6 +45,10 @@ public static class MeetingUrlRules
         if (string.IsNullOrEmpty(text) || text.Length > InterviewLimits.MaxMeetingUrl) throw Bad(field);
         if (text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || TextRules.IsBidiControl(c) || c > 0x7E)) throw Bad(field);
         if (!text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) throw Bad(field);
+        // The authority as WRITTEN (up to the first / ? #): an '@' there is a credentials separator even when the user info is empty
+        // ("https://@host"), a classic parser-confusion/phishing shape. System.Uri normalizes it away, so it must be checked on the raw text.
+        var authorityEnd = text.IndexOfAny(['/', '?', '#'], "https://".Length);
+        if (text.AsSpan("https://".Length, (authorityEnd < 0 ? text.Length : authorityEnd) - "https://".Length).IndexOf('@') >= 0) throw Bad(field);
         if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo)
             || uri.HostNameType != UriHostNameType.Dns || !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.Fragment) && uri.Fragment.Length > 200)
             throw Bad(field);
@@ -145,11 +149,17 @@ public sealed class Interview : ITenantEntity
         Status = InterviewStatus.Completed; CompletedAt = now; Touch(now);
     }
 
-    /// <summary>A new Proposed time: needs a new confirmation. Not for Cancelled/Completed.</summary>
-    public void Reschedule(DateTimeOffset startsAt, int durationMinutes, InterviewMode mode, string? location, string? meetingUrl, DateTimeOffset now)
+    /// <summary>The state part of a reschedule (409), separate so callers can check it BEFORE parsing the request body (404 -> 428/412 -> 409 -> 400).</summary>
+    public void EnsureReschedulable()
     {
         if (Status is InterviewStatus.Cancelled or InterviewStatus.Completed) throw Illegal();
         if (Version >= InterviewLimits.MaxReschedules) throw new InterviewStateException("limit_reached", "Too many reschedules.");
+    }
+
+    /// <summary>A new Proposed time: needs a new confirmation. Not for Cancelled/Completed.</summary>
+    public void Reschedule(DateTimeOffset startsAt, int durationMinutes, InterviewMode mode, string? location, string? meetingUrl, DateTimeOffset now)
+    {
+        EnsureReschedulable();
         SetSchedule(startsAt, durationMinutes, mode, location, meetingUrl, now);
         Version++; Status = InterviewStatus.Proposed; RespondedAt = null;
     }

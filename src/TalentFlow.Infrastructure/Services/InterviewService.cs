@@ -75,6 +75,7 @@ public sealed class InterviewService(ApplicationDbContext db, TimeProvider time)
         var stageId = app.CurrentStageId;
         var interview = Interview.Create(app, stageId, actor, input.StartsAt, input.DurationMinutes, input.Mode, input.Location, input.MeetingUrl, now);
         await ValidateParticipantsAsync(orgId, jobId, app, participants, ct);
+        await LockSlotOwnersAsync(participants.Select(p => p.UserId).Append(app.CandidateUserId), ct);
         db.Interviews.Add(interview);
         foreach (var p in participants)
         {
@@ -104,14 +105,22 @@ public sealed class InterviewService(ApplicationDbContext db, TimeProvider time)
         if (await HasConflictOfInterestAsync(jobId, applicationId, actor, ct)) return Conflict("conflict_of_interest");
         if (await EligibilityAsync(job, app, ct) is { } blocked) return Conflict(blocked);
 
-        var participants = await db.InterviewParticipants.AsNoTracking().Where(p => p.InterviewId == interviewId).ToListAsync(ct);
-        var stillValid = await db.Memberships.AsNoTracking().CountAsync(m => m.RemovedAt == null && participants.Select(p => p.UserId).Contains(m.UserId), ct);
-        var input = inputFactory();
-        try { interview.Reschedule(input.StartsAt, input.DurationMinutes, input.Mode, input.Location, input.MeetingUrl, now); }                                 // 409 state/limit, 400 fields
+        try { interview.EnsureReschedulable(); }                                                                                    // 409 BEFORE the body is parsed
         catch (InterviewStateException e) { return Conflict(e.Code); }
-        if (stillValid != participants.Count) throw new InterviewValidationException("participants", "participants are invalid.");
+        var input = inputFactory();                                                                                                 // 400 from here on
+        try { interview.Reschedule(input.StartsAt, input.DurationMinutes, input.Mode, input.Location, input.MeetingUrl, now); }
+        catch (InterviewStateException e) { return Conflict(e.Code); }
+        // Everybody who is still on the interview must still be allowed on it: an ACTIVE member of the organization (RemovedAt == null AND an active
+        // account) who does not compete for this job.
+        var participantIds = await db.InterviewParticipants.AsNoTracking().Where(p => p.InterviewId == interviewId).Select(p => p.UserId).ToListAsync(ct);
+        var members = await db.Memberships.AsNoTracking().CountAsync(m => m.OrganizationId == orgId && m.RemovedAt == null && participantIds.Contains(m.UserId), ct);
+        var active = await db.Users.AsNoTracking().CountAsync(u => participantIds.Contains(u.Id) && u.IsActive, ct);
+        var competing = await db.Applications.AsNoTracking().AnyAsync(a => a.JobId == jobId && participantIds.Contains(a.CandidateUserId), ct);
+        if (members != participantIds.Count || active != participantIds.Count || competing) throw new InterviewValidationException("participants", "participants are invalid.");
+        var participants = participantIds.Select(id => new { UserId = id }).ToList();
         try
         {
+            await LockSlotOwnersAsync(participantIds.Append(app.CandidateUserId), ct);
             await db.InterviewSlots.Where(s => s.InterviewId == interviewId)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.StartsAt, interview.StartsAt).SetProperty(x => x.EndsAt, interview.EndsAt).SetProperty(x => x.IsActive, true), ct);
             await NotifyAsync(NotificationType.InterviewRescheduled, interview, app.CandidateUserId, participants.Select(p => p.UserId), now, ct);
@@ -137,12 +146,13 @@ public sealed class InterviewService(ApplicationDbContext db, TimeProvider time)
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var ctx = await LockHierarchyAsync(orgId, jobId, applicationId, actor, withOrganization: false, ct);
         if (ctx is null) return new(InterviewOutcome.NotFound);
-        var (_, app) = ctx.Value;
+        var (job, app) = ctx.Value;
         var interview = await LockInterviewAsync(interviewId, applicationId, jobId, orgId, ct);
         if (interview is null) return new(InterviewOutcome.NotFound);
         if (ifMatch is null) return new(InterviewOutcome.PreconditionRequired);
         if (interview.RowVersion != ifMatch) return new(InterviewOutcome.PreconditionFailed);
         if (await HasConflictOfInterestAsync(jobId, applicationId, actor, ct)) return Conflict("conflict_of_interest");
+        if (requireActive && job.Status == JobStatus.Archived) return Conflict("job_archived");
         if (requireActive && app.Status != ApplicationStatus.Active) return Conflict("application_not_active");
         try { change(interview, now); }
         catch (InterviewStateException e) { return Conflict(e.Code); }
@@ -232,8 +242,20 @@ public sealed class InterviewService(ApplicationDbContext db, TimeProvider time)
             await NotificationOutbox.EnqueueAsync(db, recipient, interview.OrganizationId, type, payload, key, now, ct);
     }
 
+    /// <summary>
+    /// Everybody whose calendar this write touches is locked (transaction-scoped advisory lock, ascending id order) BEFORE the slots are written. Two
+    /// concurrent writers for the same person then take turns, and the exclusion constraint answers 23P01 deterministically; without it PostgreSQL may
+    /// instead abort one of two conflicting exclusion-constraint inserts with a deadlock (40P01).
+    /// </summary>
+    private async Task LockSlotOwnersAsync(IEnumerable<Guid> userIds, CancellationToken ct)
+    {
+        foreach (var id in userIds.Distinct().Order()) await db.LockUserAsync(AdvisoryLocks.SlotScope, id, ct);
+    }
+
+    /// <summary>23P01 (the overlap) and, as a safety net, 40P01 (a deadlock between two conflicting slot writes): both mean "someone else holds that time".</summary>
     private static bool IsExclusionViolation(Exception e) =>
-        e is PostgresException { SqlState: PostgresErrorCodes.ExclusionViolation } || e.InnerException is PostgresException { SqlState: PostgresErrorCodes.ExclusionViolation };
+        e is PostgresException { SqlState: PostgresErrorCodes.ExclusionViolation or PostgresErrorCodes.DeadlockDetected }
+        || e.InnerException is PostgresException { SqlState: PostgresErrorCodes.ExclusionViolation or PostgresErrorCodes.DeadlockDetected };
 
     private static InterviewResult Conflict(string code) => new(InterviewOutcome.Conflict, null, code);
 }
