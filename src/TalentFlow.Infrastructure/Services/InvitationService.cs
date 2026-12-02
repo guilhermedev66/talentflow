@@ -78,7 +78,7 @@ public sealed class InvitationService(ApplicationDbContext db, TimeProvider time
 }
 
 /// <summary>The invited person accepts. Every failure is the SAME answer (no oracle about the token, the organization or the e-mail).</summary>
-public sealed class InvitationAcceptService(ApplicationDbContext db, ICurrentTenant tenant, TimeProvider time, InvitationAcceptQueries queries)
+public sealed class InvitationAcceptService(ApplicationDbContext db, ICurrentTenant tenant, TimeProvider time, InvitationAcceptQueries queries, TalentFlow.Infrastructure.Email.EmailSettings emailSettings)
 {
     public async Task<bool> AcceptAsync(Guid userId, string token, string? ip, CancellationToken ct)
     {
@@ -97,7 +97,9 @@ public sealed class InvitationAcceptService(ApplicationDbContext db, ICurrentTen
         // enumerates memberships, or it observes the already inactive account and cannot create a new membership.
         var user = await db.Users.FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\"={userId} FOR SHARE")
             .AsNoTracking().FirstOrDefaultAsync(ct);
-        if (user is null || !user.IsActive || user.NormalizedEmail != invitation.NormalizedEmail) return false; // no EmailConfirmed in M1-M6: residual risk in SECURITY.md
+        // With confirmation required (always in Staging/Production) the account's address must be CONFIRMED, read under the same FOR SHARE lock: the
+        // person who typed the invited address at registration is not necessarily its owner. Same uniform answer as every other failure.
+        if (user is null || !user.IsActive || user.NormalizedEmail != invitation.NormalizedEmail || (emailSettings.RequireConfirmation && !user.EmailConfirmed)) return false;
         tenant.OrganizationId = invitation.OrganizationId;
         if (await db.Memberships.AnyAsync(m => m.UserId == userId && m.OrganizationId == invitation.OrganizationId && m.RemovedAt == null, ct)) return false;
 

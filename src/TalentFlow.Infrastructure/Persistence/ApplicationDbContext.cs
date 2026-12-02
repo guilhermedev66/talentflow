@@ -55,6 +55,8 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<NotificationPreference> NotificationPreferences => Set<NotificationPreference>();
     public DbSet<OrganizationInvitation> OrganizationInvitations => Set<OrganizationInvitation>();
+    public DbSet<TalentFlow.Infrastructure.Email.EmailConfirmationToken> EmailConfirmationTokens => Set<TalentFlow.Infrastructure.Email.EmailConfirmationToken>();
+    public DbSet<TalentFlow.Infrastructure.Email.EmailOutboxItem> EmailOutbox => Set<TalentFlow.Infrastructure.Email.EmailOutboxItem>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -534,6 +536,30 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasIndex(x => new { x.OrganizationId, x.NormalizedEmail }, "IX_OrganizationInvitations_OnePending").IsUnique().HasFilter("\"Status\" = 'Pending'");
             e.HasIndex(x => new { x.OrganizationId, x.Status, x.ExpiresAt });
             e.HasIndex(x => x.NormalizedEmail).HasDatabaseName("IX_OrganizationInvitations_NormalizedEmail");
+        });
+
+        // M9 Onda 2: e-mail confirmation. Only the SHA-256 of the token is stored; the outbox row carries no address, no token and no text.
+        builder.Entity<TalentFlow.Infrastructure.Email.EmailConfirmationToken>(e =>
+        {
+            e.HasKey(x => x.Id);
+            e.Property(x => x.NormalizedEmail).HasMaxLength(InvitationLimits.MaxEmail).IsRequired();
+            e.Property(x => x.TokenHash).HasColumnType("char(64)").IsRequired();
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => x.TokenHash).IsUnique();
+            e.HasIndex(x => new { x.UserId, x.CreatedAt });
+            e.HasIndex(x => x.ExpiresAt);
+            e.ToTable(t => t.HasCheckConstraint("CK_EmailConfirmationTokens_Expiry", "\"ExpiresAt\" > \"CreatedAt\""));
+        });
+        builder.Entity<TalentFlow.Infrastructure.Email.EmailOutboxItem>(e =>
+        {
+            e.ToTable("EmailOutbox");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(24);
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
+            e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.UserId, x.CreatedAt });
+            e.HasIndex(x => new { x.Status, x.NextAttemptAt }).HasDatabaseName("IX_EmailOutbox_Claimable").HasFilter("\"Status\" IN ('Pending', 'Failed', 'Processing')");
+            e.HasIndex(x => x.TerminalAt).HasFilter("\"TerminalAt\" IS NOT NULL");
         });
 
         foreach (var entityType in builder.Model.GetEntityTypes().Where(t => typeof(ITenantEntity).IsAssignableFrom(t.ClrType)))

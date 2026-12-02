@@ -21,7 +21,8 @@ public sealed class AuthService(
     SignInManager<ApplicationUser> signIn,
     ApplicationDbContext db,
     IConfiguration configuration,
-    TimeProvider time)
+    TimeProvider time,
+    TalentFlow.Infrastructure.Email.EmailSettings emailSettings)
 {
     private static readonly TimeSpan AccessLifetime = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(14);
@@ -29,13 +30,26 @@ public sealed class AuthService(
     private static readonly string DummyPasswordHash = new PasswordHasher<ApplicationUser>()
         .HashPassword(DummyLoginUser, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
 
+    /// <summary>
+    /// With e-mail confirmation required (always in Staging/Production) the account is created UNCONFIRMED, with no session until the address is
+    /// confirmed, and the confirmation request is written to the durable outbox in the SAME transaction (the message is sent later, outside it).
+    /// Otherwise (Development/Testing) the account is created already confirmed, which keeps the M1-M8 flows intact.
+    /// </summary>
     public async Task<(IdentityResult? Result, UserProfile? User)> RegisterAsync(string email, string password, string displayName, CancellationToken ct)
     {
-        var user = new ApplicationUser { Id = Guid.NewGuid(), UserName = email.Trim(), Email = email.Trim(), DisplayName = displayName.Trim(), CreatedAt = time.GetUtcNow(), IsActive = true };
+        var now = time.GetUtcNow();
+        var user = new ApplicationUser { Id = Guid.NewGuid(), UserName = email.Trim(), Email = email.Trim(), DisplayName = displayName.Trim(), CreatedAt = now, IsActive = true, EmailConfirmed = !emailSettings.RequireConfirmation };
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var result = await users.CreateAsync(user, password);
         if (!result.Succeeded) return (result, null);
         var role = await users.AddToRoleAsync(user, "Candidate");
-        if (!role.Succeeded) { await users.DeleteAsync(user); return (role, null); }
+        if (!role.Succeeded) return (role, null);   // the transaction is rolled back on dispose: no half-created account
+        if (emailSettings.RequireConfirmation)
+        {
+            db.EmailOutbox.Add(new TalentFlow.Infrastructure.Email.EmailOutboxItem(user.Id, TalentFlow.Infrastructure.Email.EmailOutboxKind.ConfirmEmail, now));
+            await db.SaveChangesAsync(ct);
+        }
+        await tx.CommitAsync(ct);
         return (IdentityResult.Success, Profile(user, "Candidate"));
     }
 
@@ -50,7 +64,8 @@ public sealed class AuthService(
             return null;
         }
         var result = await signIn.CheckPasswordSignInAsync(user, password, lockoutOnFailure: true);
-        if (!result.Succeeded || !user.IsActive)
+        // The unconfirmed-address check comes AFTER the password check (same cost, same 401, same audit): no oracle about the account or its state.
+        if (!result.Succeeded || !user.IsActive || (emailSettings.RequireConfirmation && !user.EmailConfirmed))
         {
             await AuditAsync(user.Id, null, "auth.login.failed", null, null, ip, ct);
             return null;

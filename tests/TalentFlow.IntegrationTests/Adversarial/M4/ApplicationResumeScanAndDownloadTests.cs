@@ -231,6 +231,14 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                     builder.UseSetting("Jwt:Audience", TestAudience);
                     builder.UseSetting("AllowedHosts", "localhost");
                     builder.UseSetting("Proxy:Mode", "Direct");
+                    // M9 Onda 2: e-mail provider is mandatory outside Development/Testing (placeholders, never contacted).
+                    builder.UseSetting("Email:Provider", "Smtp");
+                    builder.UseSetting("Email:Smtp:Host", "smtp.example.test");
+                    builder.UseSetting("Email:Smtp:Port", "587");
+                    builder.UseSetting("Email:Smtp:Username", "svc-test");
+                    builder.UseSetting("Email:Smtp:Password", "placeholder-not-a-secret");
+                    builder.UseSetting("Email:From", "no-reply@example.test");
+                    builder.UseSetting("Email:PublicBaseUrl", "https://app.example.test");
                     builder.UseSetting("Storage:Root", tempStorage);
                     builder.UseSetting("Scanner:Mode", "Skipped");
                     ConfigureStorageEncryption(builder);
@@ -259,6 +267,14 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                         builder.UseSetting("Jwt:Audience", TestAudience);
                         builder.UseSetting("AllowedHosts", "localhost");
                         builder.UseSetting("Proxy:Mode", "Direct");
+                        // M9 Onda 2: e-mail provider is mandatory outside Development/Testing (placeholders, never contacted).
+                        builder.UseSetting("Email:Provider", "Smtp");
+                        builder.UseSetting("Email:Smtp:Host", "smtp.example.test");
+                        builder.UseSetting("Email:Smtp:Port", "587");
+                        builder.UseSetting("Email:Smtp:Username", "svc-test");
+                        builder.UseSetting("Email:Smtp:Password", "placeholder-not-a-secret");
+                        builder.UseSetting("Email:From", "no-reply@example.test");
+                        builder.UseSetting("Email:PublicBaseUrl", "https://app.example.test");
                         builder.UseSetting("Storage:Root", tempStorage);
                         builder.UseSetting("Scanner:Mode", mode);
                     ConfigureStorageEncryption(builder);
@@ -280,6 +296,14 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                 builder.UseSetting("Jwt:Audience", TestAudience);
                 builder.UseSetting("AllowedHosts", "localhost");
                 builder.UseSetting("Proxy:Mode", "Direct");
+                // M9 Onda 2: e-mail provider is mandatory outside Development/Testing (placeholders, never contacted).
+                builder.UseSetting("Email:Provider", "Smtp");
+                builder.UseSetting("Email:Smtp:Host", "smtp.example.test");
+                builder.UseSetting("Email:Smtp:Port", "587");
+                builder.UseSetting("Email:Smtp:Username", "svc-test");
+                builder.UseSetting("Email:Smtp:Password", "placeholder-not-a-secret");
+                builder.UseSetting("Email:From", "no-reply@example.test");
+                builder.UseSetting("Email:PublicBaseUrl", "https://app.example.test");
                 builder.UseSetting("Storage:Root", tempStorage);
                 builder.UseSetting("Scanner:Mode", "ClamAv");
                 builder.UseSetting("Scanner:ClamAv:Host", "127.0.0.1");

@@ -58,6 +58,10 @@ public sealed class M9StartupProxyAndHttpBoundaryTests(PostgresFixture postgres)
         ["Scanner:ClamAv:Port"] = "3310",
         ["Proxy:Mode"] = proxyMode,
         ["Cors:AllowedOrigins:0"] = "https://app.talentflow.test",
+        // M9 Onda 2: Staging/Production refuse to start without a real e-mail provider (placeholder values, never contacted here).
+        ["Email:Provider"] = "Smtp", ["Email:Smtp:Host"] = "smtp.example.test", ["Email:Smtp:Port"] = "587",
+        ["Email:Smtp:Username"] = "svc-test", ["Email:Smtp:Password"] = "placeholder-not-a-secret",
+        ["Email:From"] = "no-reply@example.test", ["Email:PublicBaseUrl"] = "https://app.example.test",
         ["Invitations:Enabled"] = "false"
     };
 
@@ -227,6 +231,7 @@ public sealed class M9StartupProxyAndHttpBoundaryTests(PostgresFixture postgres)
             {
                 StartupConfiguration.Validate(configuration, env);
                 StorageEncryptionOptions.Load(configuration, env);
+                TalentFlow.Infrastructure.Email.EmailSettings.Validate(configuration, env);
                 var services = new ServiceCollection();
                 services.AddMalwareScanning(configuration, env);
             });
@@ -236,7 +241,8 @@ public sealed class M9StartupProxyAndHttpBoundaryTests(PostgresFixture postgres)
         foreach (var key in new[]
         {
             "ConnectionStrings:DefaultConnection", "Jwt:SigningKey", "Jwt:Issuer", "Jwt:Audience",
-            "AllowedHosts", "Storage:Root", "Proxy:Mode", "Storage:Encryption:KeyId", "Storage:Encryption:Key", "Scanner:Mode"
+            "AllowedHosts", "Storage:Root", "Proxy:Mode", "Storage:Encryption:KeyId", "Storage:Encryption:Key", "Scanner:Mode",
+            "Email:Provider", "Email:Smtp:Host", "Email:From", "Email:PublicBaseUrl"
         })
         {
             AssertStartupFails(d => d.Remove(key));

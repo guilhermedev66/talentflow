@@ -263,6 +263,10 @@ public sealed class M9ClamAvSemanticsTests(PostgresFixture postgres) : M8Round2T
             ["Scanner:ClamAv:Host"] = "127.0.0.1",
             ["Scanner:ClamAv:Port"] = "3310",
             ["Proxy:Mode"] = "Direct",
+            // M9 Onda 2: Staging/Production refuse to start without a real e-mail provider (placeholder values, never contacted here).
+            ["Email:Provider"] = "Smtp", ["Email:Smtp:Host"] = "smtp.example.test", ["Email:Smtp:Port"] = "587",
+            ["Email:Smtp:Username"] = "svc-test", ["Email:Smtp:Password"] = "placeholder-not-a-secret",
+            ["Email:From"] = "no-reply@example.test", ["Email:PublicBaseUrl"] = "https://app.example.test",
             ["Invitations:Enabled"] = "false"
         };
 

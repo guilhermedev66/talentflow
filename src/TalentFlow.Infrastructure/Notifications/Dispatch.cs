@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TalentFlow.Application.Notifications;
 using TalentFlow.Domain.Notifications;
+using TalentFlow.Infrastructure.Email;
 using TalentFlow.Infrastructure.Persistence;
 
 namespace TalentFlow.Infrastructure.Notifications;
@@ -53,7 +54,7 @@ public sealed class DisabledInvitationDelivery : IInvitationDelivery
     public Task DeliverAsync(InvitationDeliveryMessage message, CancellationToken ct) => Task.CompletedTask;
 }
 
-/// <summary>Whether invitations are available. Outside Development/Testing they are off until a real delivery provider exists (M9): fail closed.</summary>
+/// <summary>Whether invitations are available. Outside Development/Testing they are off unless configured, and then only with the real SMTP provider (M9 Onda 2).</summary>
 public sealed record InvitationFeature(bool Enabled);
 
 public static class InvitationRegistration
@@ -61,9 +62,9 @@ public static class InvitationRegistration
     public static IServiceCollection AddInvitations(this IServiceCollection services, Microsoft.Extensions.Configuration.IConfiguration config, IHostEnvironment env)
     {
         var relaxed = env.IsDevelopment() || env.IsEnvironment("Testing");
+        // Validates the e-mail configuration NOW: Staging/Production without a complete SMTP provider never get here (no fallback to log/console/fake).
+        services.AddTalentFlowEmail(config, env);
         var wanted = bool.TryParse(config["Invitations:Enabled"], out var configured) ? configured : relaxed;
-        if (wanted && !relaxed)
-            throw new InvalidOperationException("Invitations:Enabled needs a real invitation delivery provider, which does not exist yet; keep it false outside Development and Testing.");
         services.AddSingleton(new InvitationFeature(wanted));
         if (env.IsEnvironment("Testing"))
         {
@@ -74,8 +75,8 @@ public static class InvitationRegistration
         }
         else
         {
-            services.AddSingleton<IInvitationDelivery>(env.IsDevelopment() ? new ConsoleInvitationDelivery() : new DisabledInvitationDelivery());
-            services.AddSingleton<INotificationSender, LoggingNotificationSender>();
+            services.AddScoped<IInvitationDelivery, EmailInvitationDelivery>();
+            services.AddScoped<INotificationSender, EmailNotificationSender>();
             services.AddHostedService<NotificationDispatchService>();
         }
         return services;

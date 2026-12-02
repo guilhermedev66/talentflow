@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
@@ -41,18 +42,37 @@ public sealed class M9ProductionHttpBoundaryTests(PostgresFixture postgres)
                 BaseAddress = new Uri("https://localhost")
             });
 
+            // M3 binding rule: an unmatched route is decided by the fallback authorization policy, so anonymous callers get 401 (never a 404 oracle).
             using var missing = await client.GetAsync("/route-does-not-exist");
-            await AssertProblemAsync(missing, HttpStatusCode.NotFound);
+            await AssertProblemAsync(missing, HttpStatusCode.Unauthorized);
             AssertSecureHeaders(missing);
             Assert.Contains("max-age=31536000", missing.Headers.GetValues("Strict-Transport-Security").Single());
 
-            using var wrongMethod = await client.PostAsync("/api/jobs", new StringContent("{}"));
+            // An authenticated caller reaches the router and gets a plain 404 Problem Details without stack or trace id.
+            var accessToken = await SignInAsync(client);
+            using var authenticatedRequest = new HttpRequestMessage(HttpMethod.Get, "/route-does-not-exist");
+            authenticatedRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+            using var authenticatedMissing = await client.SendAsync(authenticatedRequest);
+            await AssertProblemAsync(authenticatedMissing, HttpStatusCode.NotFound);
+            AssertSecureHeaders(authenticatedMissing);
+
+            // Same rule for a wrong method: anonymous callers are stopped by the fallback policy (401); authenticated callers see the 405.
+            using var anonymousWrongMethod = await client.PostAsync("/api/jobs", new StringContent("{}"));
+            await AssertProblemAsync(anonymousWrongMethod, HttpStatusCode.Unauthorized);
+            using var wrongMethodRequest = new HttpRequestMessage(HttpMethod.Post, "/api/jobs") { Content = new StringContent("{}") };
+            wrongMethodRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+            using var wrongMethod = await client.SendAsync(wrongMethodRequest);
             await AssertProblemAsync(wrongMethod, HttpStatusCode.MethodNotAllowed);
             AssertSecureHeaders(wrongMethod);
             Assert.Contains("max-age=31536000", wrongMethod.Headers.GetValues("Strict-Transport-Security").Single());
 
+            // OpenAPI is not mapped outside Development: unmatched, so 401 anonymous and 404 authenticated, never the document.
             using var swagger = await client.GetAsync("/openapi/v1.json");
-            await AssertProblemAsync(swagger, HttpStatusCode.NotFound);
+            await AssertProblemAsync(swagger, HttpStatusCode.Unauthorized);
+            using var swaggerRequest = new HttpRequestMessage(HttpMethod.Get, "/openapi/v1.json");
+            swaggerRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+            using var swaggerAuthenticated = await client.SendAsync(swaggerRequest);
+            await AssertProblemAsync(swaggerAuthenticated, HttpStatusCode.NotFound);
 
             using var approvedOrigin = new HttpRequestMessage(HttpMethod.Get, "/health/live");
             approvedOrigin.Headers.TryAddWithoutValidation("Origin", "https://app.example.test");
@@ -78,6 +98,26 @@ public sealed class M9ProductionHttpBoundaryTests(PostgresFixture postgres)
         }
     }
 
+    /// <summary>Production requires a confirmed address, so the throwaway account is confirmed directly in the database (the mail flow is covered elsewhere).</summary>
+    private async Task<string> SignInAsync(HttpClient client)
+    {
+        var email = $"m9-boundary-{Guid.NewGuid():N}@example.test";
+        const string password = "correct horse battery staple";
+        using var registered = await client.PostAsJsonAsync("/api/auth/register", new { email, password, displayName = "M9 boundary" });
+        Assert.Equal(HttpStatusCode.Created, registered.StatusCode);
+        await using (var connection = new Npgsql.NpgsqlConnection(postgres.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = new Npgsql.NpgsqlCommand("UPDATE \"AspNetUsers\" SET \"EmailConfirmed\" = TRUE WHERE \"NormalizedEmail\" = @e", connection);
+            command.Parameters.AddWithValue("e", email.ToUpperInvariant());
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+        using var login = await client.PostAsJsonAsync("/api/auth/login", new { email, password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        using var json = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+        return json.RootElement.GetProperty("tokens").GetProperty("accessToken").GetString()!;
+    }
+
     private async Task EnsureDatabaseAsync()
     {
         var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(postgres.ConnectionString).Options;
@@ -100,7 +140,15 @@ public sealed class M9ProductionHttpBoundaryTests(PostgresFixture postgres)
         ["Scanner:ClamAv:Port"] = "3310",
         ["Proxy:Mode"] = "Direct",
         ["Cors:AllowedOrigins:0"] = "https://app.example.test",
-        ["Invitations:Enabled"] = "false"
+        ["Invitations:Enabled"] = "false",
+        // M9 Onda 2: Staging/Production refuse to start without a real e-mail provider (placeholder values, never contacted by this test).
+        ["Email:Provider"] = "Smtp",
+        ["Email:Smtp:Host"] = "smtp.example.test",
+        ["Email:Smtp:Port"] = "587",
+        ["Email:Smtp:Username"] = "svc-test",
+        ["Email:Smtp:Password"] = "placeholder-not-a-secret",
+        ["Email:From"] = "no-reply@example.test",
+        ["Email:PublicBaseUrl"] = "https://app.example.test"
     };
 
     private static async Task AssertProblemAsync(HttpResponseMessage response, HttpStatusCode status)

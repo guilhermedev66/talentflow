@@ -24,7 +24,11 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
       - /run/clamav:rw,noexec,nosuid,size=16m
+      - /var/lock:rw,noexec,nosuid,size=1m
+      - /var/log/clamav:rw,noexec,nosuid,size=16m
     cap_drop: [ALL]
+    # Minimal capabilities the clamav entrypoint needs to chown the signature volume and drop privileges.
+    cap_add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
     security_opt: [no-new-privileges:true]
     mem_limit: 2g
     cpus: 2.0
@@ -36,10 +40,30 @@ services:
       timeout: 10s
       retries: 10
       start_period: 120s
+  # Local mail catcher for the e-mail flows (M9 Onda 2). Start with: docker compose --profile mail up -d mailpit
+  # Point the API at it with Email:Provider=Smtp, Email:Smtp:Host=127.0.0.1, Email:Smtp:Port=1025, Email:From=dev@localhost.test,
+  # Email:PublicBaseUrl=http://localhost:5173 (Development). The UI/API is http://127.0.0.1:8025. Never exposed beyond loopback; no persistence.
+  mailpit:
+    image: axllent/mailpit:v1.21.8
+    profiles: ["mail"]
+    ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
+    environment:
+      MP_MAX_MESSAGES: "500"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    networks: [mail]
+
 volumes:
   pgdata:
   clamdb:
 networks:
+  mail:
   database:
     internal: true
   scanner:

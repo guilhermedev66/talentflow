@@ -76,3 +76,44 @@ jobs:
           dotnet restore
           dotnet list TalentFlow.slnx package --vulnerable --include-transitive 2>&1 | tee vuln.txt
           if grep -qE '^\s+>' vuln.txt; then echo "Vulnerable packages found" >&2; exit 1; fi
+
+  real-services:
+    name: Real ClamAV daemon and Mailpit SMTP tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # Throwaway value only to satisfy compose interpolation; the db service is not started in this job.
+      POSTGRES_PASSWORD: ci-only-not-a-secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Start ClamAV (hardened profile) and Mailpit
+        run: docker compose --profile scan --profile mail up -d clamav mailpit
+      - name: Wait for ClamAV to become healthy (bounded, no busy loop)
+        run: |
+          for i in $(seq 1 40); do
+            s=$(docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q clamav)")
+            [ "$s" = "healthy" ] && exit 0
+            sleep 15
+          done
+          docker compose logs clamav | tail -30; echo "ClamAV did not become healthy" >&2; exit 1
+      - name: Build
+        run: dotnet build -c Release -warnaserror
+      - name: Scanner and SMTP integration tests against the real services
+        env:
+          CLAMAV_HOST: 127.0.0.1
+          CLAMAV_PORT: "3310"
+          MAILPIT_URL: http://127.0.0.1:8025
+        run: |
+          dotnet test -c Release --no-build tests/TalentFlow.IntegrationTests \
+            --filter "Category=ClamAvReal|Category=Mailpit" \
+            --logger "console;verbosity=normal" | tee real.txt
+          # Fail if any of these tests was skipped (a skip would hide a missing real service).
+          if grep -E "^\s+Skipped " real.txt; then echo "Real-service test skipped" >&2; exit 1; fi
+      - name: Stop services
+        if: always()
+        run: docker compose --profile scan --profile mail down -v

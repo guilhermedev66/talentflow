@@ -3,19 +3,22 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using TalentFlow.Api.Http;
 using TalentFlow.Infrastructure.Services;
 
 namespace TalentFlow.Api.Controllers;
 
 [ApiController]
 [Route("api/auth")]
-public sealed class AuthController(AuthService auth) : ControllerBase
+public sealed class AuthController(AuthService auth, TalentFlow.Infrastructure.Email.EmailConfirmationService confirmation) : ControllerBase
 {
     public sealed record RegisterRequest([Required, EmailAddress, StringLength(256)] string Email,
         [Required, MinLength(10), StringLength(128)] string Password, [Required, StringLength(200)] string DisplayName);
     public sealed record LoginRequest([Required, EmailAddress] string Email, [Required, StringLength(128)] string Password);
     public sealed record RefreshRequest([Required, StringLength(256)] string RefreshToken);
     public sealed record LogoutRequest([Required, StringLength(256)] string RefreshToken);
+    public sealed record ConfirmEmailRequest(string? Token);
+    public sealed record ResendConfirmationRequest(string? Email);
 
     [AllowAnonymous, EnableRateLimiting("auth-register")]
     [HttpPost("register")]
@@ -26,6 +29,30 @@ public sealed class AuthController(AuthService auth) : ControllerBase
         if (result?.Errors.Any(e => e.Code is "DuplicateUserName" or "DuplicateEmail") == true)
             return Problem(statusCode: StatusCodes.Status409Conflict, title: "Email already registered.");
         return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["registration"] = ["Registration could not be completed."] }));
+    }
+
+    /// <summary>
+    /// Confirms the address. The token travels ONLY in the POST body (never URL or query). Every failure (malformed, unknown, expired, used, revoked,
+    /// address changed, inactive account) is the SAME 400 answer. Limited to 10/minute per IP.
+    /// </summary>
+    [AllowAnonymous, EnableRateLimiting("auth-email-confirm")]
+    [HttpPost("confirm-email"), StrictQuery, RequestSizeLimit(4096), BodyLimit(4096)]
+    public async Task<IActionResult> ConfirmEmail([FromBody] ConfirmEmailRequest? request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!await confirmation.ConfirmAsync(request?.Token, Ip(), ct))
+            return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["token"] = ["The confirmation link is invalid or has expired."] }));
+        return Ok(new { confirmed = true });
+    }
+
+    /// <summary>Always 202 with the same body: it never says whether the address has an account, is confirmed, or was throttled by the per-account cooldown.</summary>
+    [AllowAnonymous, EnableRateLimiting("auth-email-resend")]
+    [HttpPost("resend-confirmation"), StrictQuery, RequestSizeLimit(4096), BodyLimit(4096)]
+    public async Task<IActionResult> ResendConfirmation([FromBody] ResendConfirmationRequest? request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        await confirmation.ResendAsync(request?.Email, ct);
+        return Accepted(new { accepted = true });
     }
 
     [AllowAnonymous, EnableRateLimiting("auth-login")]

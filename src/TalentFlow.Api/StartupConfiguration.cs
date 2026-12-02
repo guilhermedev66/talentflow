@@ -108,7 +108,7 @@ public static class StartupConfiguration
         foreach (var proxy in settings.KnownProxies) options.KnownProxies.Add(proxy);
         foreach (var network in settings.KnownNetworks) options.KnownIPNetworks.Add(network);
         options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-        options.RequireHeaderSymmetry = true;
+        options.RequireHeaderSymmetry = false;
     }
 
     private static IReadOnlyList<IPAddress> ParseProxies(IEnumerable<string?> configured)

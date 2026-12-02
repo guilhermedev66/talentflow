@@ -287,25 +287,6 @@ app.Use(async (context, next) =>
     }
     await next();
 });
-app.Use(async (context, next) =>
-{
-    // The collection root has a defined method boundary. Reject it only after authentication,
-    // rate limiting, and the tenant gate. Unknown public job subroutes continue to fallback auth.
-    if (context.Request.Path.Equals("/api/jobs", StringComparison.OrdinalIgnoreCase)
-        && string.Equals(context.GetEndpoint()?.DisplayName, "405 HTTP Method Not Supported", StringComparison.Ordinal))
-    {
-        context.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
-        return;
-    }
-    // Authentication and rate limiting have already run. Keep unmatched public job routes
-    // behind the fallback authorization policy; other unmatched routes are ordinary 404s.
-    if (context.GetEndpoint() is null && !context.Request.Path.StartsWithSegments("/api/jobs"))
-    {
-        context.Response.StatusCode = StatusCodes.Status404NotFound;
-        return;
-    }
-    await next();
-});
 app.UseAuthorization();
 app.MapControllers();
 app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();

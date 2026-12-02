@@ -35,7 +35,7 @@ namespace TalentFlow.Infrastructure.Migrations
                 type: "timestamp with time zone",
                 nullable: true);
 
-            migrationBuilder.Sql("UPDATE \"Notifications\" SET \"TerminalAt\" = COALESCE(\"SentAt\", \"CreatedAt\") WHERE \"DeliveryStatus\" IN ('Sent', 'Dead')");
+            migrationBuilder.Sql("UPDATE \"Notifications\" SET \"TerminalAt\" = COALESCE(\"SentAt\", \"CreatedAt\") WHERE \"DeliveryStatus\" IN ('Sent', 'Dead');");
 
             migrationBuilder.AddColumn<int>(
                 name: "AttemptCount",

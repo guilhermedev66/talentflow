@@ -5,7 +5,9 @@ public sealed record NotificationDelivery(Guid NotificationId, Guid RecipientUse
 
 /// <summary>
 /// External delivery of an outbox row (e-mail/push later). <see cref="NotificationDelivery.NotificationId"/> and the dedupe key make the call
-/// idempotent for the provider. Implementations must not log anything but ids and the type. Real provider: M9/deploy.
+/// idempotent for the provider. Implementations must not log anything but ids and the type. Real adapter (M9 Onda 2): the SMTP
+/// <c>EmailNotificationSender</c>, which resolves the address of an ACTIVE, e-mail-confirmed recipient at send time and sends a generic text with no
+/// payload data; staging/production refuse to start without a configured provider.
 /// </summary>
 public interface INotificationSender
 {
@@ -22,4 +24,16 @@ public sealed record InvitationDeliveryMessage(Guid InvitationId, Guid Organizat
 public interface IInvitationDelivery
 {
     Task DeliverAsync(InvitationDeliveryMessage message, CancellationToken ct);
+}
+
+/// <summary>One outgoing plain-text e-mail. The address and the text are never logged by any transport.</summary>
+public sealed record EmailMessage(string To, string Subject, string TextBody);
+
+/// <summary>
+/// The wire to the mail provider (SMTP in staging/production; an in-memory fake in Testing; a console sink in Development). A transport throws on
+/// any failure and never logs recipients, subjects or bodies; callers decide how to retry.
+/// </summary>
+public interface IEmailTransport
+{
+    Task SendAsync(EmailMessage message, CancellationToken ct);
 }

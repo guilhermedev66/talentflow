@@ -51,9 +51,11 @@ public sealed class AnonymousSurfaceAllowlistTests(PostgresFixture postgres) : J
             "ANY /health/ready",
             "GET /api/jobs",
             "GET /api/jobs/{id}",
+            "POST /api/auth/confirm-email",
             "POST /api/auth/login",
             "POST /api/auth/refresh",
-            "POST /api/auth/register"
+            "POST /api/auth/register",
+            "POST /api/auth/resend-confirmation"
         ];
         Array.Sort(expectedAllowlist, StringComparer.Ordinal);
 

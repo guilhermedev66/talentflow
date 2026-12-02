@@ -6,12 +6,22 @@ All error responses use `application/problem+json`. Endpoints require a valid be
 
 | Method and route | Request | Success | Notes |
 |---|---|---|---|
-| `POST /api/auth/register` (public) | `{ email, password, displayName }` | `201` user profile | Creates only a global Candidate. Duplicate email returns `409`; password minimum is 10 characters. Unknown fields such as role/org are ignored. |
-| `POST /api/auth/login` (public) | `{ email, password }` | `200 { tokens: { accessToken, refreshToken, accessTokenExpiresAt }, user }` | Invalid email/password or inactive account returns generic `401`. |
+| `POST /api/auth/register` (public) | `{ email, password, displayName }` | `201` user profile | Creates only a global Candidate. Duplicate email returns `409` (kept on purpose, see "Registration and enumeration" below); password minimum is 10 characters. Unknown fields such as role/org are ignored. With e-mail confirmation required (always in Staging/Production) the account is created **unconfirmed** and cannot sign in until the address is confirmed; the confirmation message is queued in a durable outbox in the same transaction and sent afterwards. |
+| `POST /api/auth/login` (public) | `{ email, password }` | `200 { tokens: { accessToken, refreshToken, accessTokenExpiresAt }, user }` | Invalid email/password, inactive account or (when confirmation is required) an **unconfirmed address** returns the same generic `401`; the confirmation state is checked only AFTER the password, so it is not an oracle. |
+| `POST /api/auth/confirm-email` (public) | `{ token }` (body only) | `200 { confirmed: true }` | One-time token (32 random bytes, 43 Base64Url characters, 24 h, only its SHA-256 stored). Malformed, unknown, expired, used, revoked, address-changed or inactive-account tokens all return the **same** `400` validation problem. A query-string token is ignored. `Cache-Control: no-store`; 10/minute per IP (`auth-email-confirm`). |
+| `POST /api/auth/resend-confirmation` (public) | `{ email }` | `202 { accepted: true }` | **Always** the same `202`, whether or not the address has an account, is already confirmed, or was throttled by the 60 s per-account cooldown. Queues a durable outbox row; the worker revokes older pending tokens and sends a new one. 3/hour per IP (`auth-email-resend`). |
 | `POST /api/auth/refresh` (public) | `{ refreshToken }` | `200` same token envelope | Rotation returns a new refresh token. Invalid, expired, used, or revoked token returns `401`; replay revokes the family. |
 | `POST /api/auth/logout` | `{ refreshToken }` | `204` | Revokes the caller's `sid` family. |
 | `POST /api/auth/logout-all` | empty body | `204` | Revokes all sessions for the caller. |
 | `GET /api/auth/me` | — | `200` user profile | Returns id, email, display name, and global role. |
+
+### E-mail confirmation (M9 Onda 2)
+
+- Confirmation links are `{Email:PublicBaseUrl}/confirm-email#token=...` (account) and `{Email:PublicBaseUrl}/accept-invitation#token=...` (invitation). The origin is configuration, never the request `Host`; the token is in the **fragment** so it reaches no server log or `Referer`, and the page POSTs it in a JSON body.
+- `Email:RequireConfirmation` is forced to `true` in Staging/Production. In Development/Testing it defaults to `false` and accounts are created already confirmed (so M1-M8 flows are unchanged); set it to `true` to exercise the real flow.
+- `POST /api/invitations/accept` additionally requires the caller's address to be confirmed (when confirmation is required); failure is the same `404 invitation_invalid` as every other failure.
+- **Registration and enumeration.** `POST /api/auth/register` keeps the `409` of the M1 contract. A uniform `202` would hide duplicates but break the contract, the M1 tests and the sign-up UX (the person must know the address is taken), and it would not remove the oracle (the confirmation e-mail and the login flow still differ for the address owner). It is rate-limited (10/minute per IP) and recorded as an accepted risk in `docs/SECURITY.md`. Every other new flow (login, confirm, resend, accept) is strictly uniform.
+- `AuditAllowlist` (M9 O3, documentation only, no behavior change): the admin audit view returns only the closed list of organizational actions in `AuditAllowlist.cs`; `auth.*` (including the new `auth.email.confirmed`) is never returned. The list currently does NOT contain `job.*`, `interview.cancelled|completed` or `assessment.version.published|retired`. Whether that omission is intentional is an open product decision (recorded in `docs/SECURITY.md`); nothing was changed here.
 
 ## Organizations and memberships
 
