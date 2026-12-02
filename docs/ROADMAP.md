@@ -13,8 +13,8 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M6 Assessments | PASS com ressalvas (2026-12-01) | questionários versionados e imutáveis; atribuição; cronômetro no servidor; nota só informativa |
 | M7 Interviews, Notifications & Convites | IMPLEMENTADO (2026-12-02), gate de segurança PENDENTE (testes adversariais independentes + revisão de código) | conflito de horário por restrição GiST; outbox; convite com aceite explícito (POST /members removido) |
 | M8 Analytics & Admin | PASS com ressalvas (2026-12-02) | métricas só de dados reais; exclusão/anonimização; retenção; storage criptografado |
-| M9 Hardening | pendente | regressão, segurança, performance |
-| M10 Angular | pendente | portais + E2E Playwright |
+| M9 Hardening | PASS com ressalvas (2026-12-02) | regressão, segurança, performance; CI; ClamAV real; backup/restore |
+| M10 Angular | EM ANDAMENTO (2026-12-02): portais implementados, E2E em curso | portais + E2E Playwright |
 | M11 Final gate + handoff | pendente | docs/FRONTEND_HANDOFF.md |
 
 ## Evidência M0
@@ -136,3 +136,13 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 - Spec (Codex) + design review (`M8_DESIGN_REVIEW.md`: 5 BLOCKER + 7 IMPORTANT, adotados na spec). Implementação: Codex (exclusão, retenção, storage AES-GCM) e Claude Fallback (analytics, admin). Adversarial independente (`QA_REPORT.md` M8: ADV-001..009, 2 BLOCKER) + code review (`M8_CODE_REVIEW.md`: 1 BLOCKER + 4 IMPORTANT) corrigidos; reverificação final: 0 BLOCKER, 0 IMPORTANT.
 - Validação do orquestrador: build 0 avisos; Architecture 9/9, Unit 552 (+2 skip), Integration 486 (+2 skip), 2 rodadas.
 - Ressalvas abertas (NÃO declaradas como cobertas): ADV-002/003 RISCO ACEITO (subtração entre janelas aninhadas e overview−funil; testes com Skip, ver SECURITY.md); OPTIONAL R1 (409 ao remover membership de admin inativo), R2 (note.created/updated de nota apagada no audit), R3 (DisableParticipantSlots sem transação), O1/O2/O6b/c; sem provedor real de object storage/KMS/rotação de chave (M9); sem alegar conformidade integral com a LGPD; rate limit em memória; CI NOT RUN; ClamAV real não exercitado.
+
+
+## Evidência M9 (2026-12-02)
+- Spec + design review (`M9_DESIGN_REVIEW.md`: 6 BLOCKER + 6 IMPORTANT, adotados). Implementação: Codex (Onda 1, ClamAV, backup/restore), Claude Fallback (Onda 2 e-mail, faixa B, correções). Adversarial independente (`QA_REPORT.md` M9: ADV-001/002) + code review (`M9_CODE_REVIEW.md`: 2 BLOCKER + 5 IMPORTANT) corrigidos por TDD; reverificação final `5d9a6b3..7adf754`: 0 BLOCKER, 0 IMPORTANT.
+- Validação do orquestrador: build 0 avisos (`-warnaserror` no CI); Architecture 9/9, Unit 594 (+2 skip), Integration 577 (+8 skip), 2 rodadas limpas sem build concorrente.
+- Serviços reais: ClamAV 5/5 (EICAR, limpo, indisponível, timeout, resposta inválida); Mailpit SMTP real 1/1; restore isolado com dados sintéticos PASS (46 tabelas, 12 checksums, 10 objetos de storage, RPO 23 s, RTO 241 s, banco principal intocado).
+- GitHub Actions (https://github.com/guilhermedev66/talentflow): 5/5 jobs verdes em `9fb65dc` (build+testes, gitleaks, dependências, Angular, ClamAV+Mailpit reais).
+- Testes ignorados documentados individualmente em `docs/TEST_SKIPS.md`.
+- NOT RUN (validação externa pendente de configuração): provedor SMTP real/DNS (SPF, DKIM, DMARC); KMS e object storage gerenciados; backend de rate limit distribuído (modo single-instance aceito e documentado em `OPERATIONS_M9.md`, com caminho de evolução); CIDRs reais de proxy; branch protection do GitHub; deploy.
+- Ressalvas abertas: OPTIONAL M9-CR-O1..O6; ADV-002/003 do M8 (risco aceito); e-mail pessoal do autor visível no histórico público (decisão do dono).
