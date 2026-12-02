@@ -12,7 +12,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M5 Pipeline | PASS com ressalvas (2026-12-01) | transições validadas; histórico; audit |
 | M6 Assessments | PASS com ressalvas (2026-12-01) | questionários versionados e imutáveis; atribuição; cronômetro no servidor; nota só informativa |
 | M7 Interviews, Notifications & Convites | IMPLEMENTADO (2026-12-02), gate de segurança PENDENTE (testes adversariais independentes + revisão de código) | conflito de horário por restrição GiST; outbox; convite com aceite explícito (POST /members removido) |
-| M8 Analytics & Admin | pendente | métricas só de dados reais |
+| M8 Analytics & Admin | PASS com ressalvas (2026-12-02) | métricas só de dados reais; exclusão/anonimização; retenção; storage criptografado |
 | M9 Hardening | pendente | regressão, segurança, performance |
 | M10 Angular | pendente | portais + E2E Playwright |
 | M11 Final gate + handoff | pendente | docs/FRONTEND_HANDOFF.md |
@@ -130,3 +130,9 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 **Concluídos com gate completo:** M0–M7 (PASS com ressalvas). Próximo: **M8 Analytics & Admin** (métricas só de dados reais; inclui exclusão/anonimização e expurgo de snapshots, currículos, respostas, notas, avaliações, entrevistas, notificações, convites; retenção; criptografia em repouso/object storage), depois M9 Hardening (OPTIONALs abertos M1–M7, ClamAV real, CI, ForwardedHeaders, rate limit distribuído, e-mail real + verificação), M10 Angular, M11 Handoff.
 **Fluxo que funciona:** spec -> Antigravity faz design review -> decisões vinculantes na spec -> Fallback (ou Codex, se tiver cota) implementa -> Antigravity escreve testes adversariais + code review -> Fallback corrige com TDD -> Antigravity reverifica -> orquestrador valida (build + suíte 2x) e commita. `maestri ask ... &` em background + Monitor local; nunca rodar dotnet enquanto um agente roda os dele.
 **Retomar:** abrir Docker Desktop; `docker.exe compose up -d --wait db`; `dotnet build`; `dotnet test` (integração leva ~4 min). Pendências de produto: PCD na heurística de termos sensíveis; download de currículo independe da visibilidade do perfil; validar ClamAV real; criar repositório remoto para a CI.
+
+
+## Evidência M8 (2026-12-02)
+- Spec (Codex) + design review (`M8_DESIGN_REVIEW.md`: 5 BLOCKER + 7 IMPORTANT, adotados na spec). Implementação: Codex (exclusão, retenção, storage AES-GCM) e Claude Fallback (analytics, admin). Adversarial independente (`QA_REPORT.md` M8: ADV-001..009, 2 BLOCKER) + code review (`M8_CODE_REVIEW.md`: 1 BLOCKER + 4 IMPORTANT) corrigidos; reverificação final: 0 BLOCKER, 0 IMPORTANT.
+- Validação do orquestrador: build 0 avisos; Architecture 9/9, Unit 552 (+2 skip), Integration 486 (+2 skip), 2 rodadas.
+- Ressalvas abertas (NÃO declaradas como cobertas): ADV-002/003 RISCO ACEITO (subtração entre janelas aninhadas e overview−funil; testes com Skip, ver SECURITY.md); OPTIONAL R1 (409 ao remover membership de admin inativo), R2 (note.created/updated de nota apagada no audit), R3 (DisableParticipantSlots sem transação), O1/O2/O6b/c; sem provedor real de object storage/KMS/rotação de chave (M9); sem alegar conformidade integral com a LGPD; rate limit em memória; CI NOT RUN; ClamAV real não exercitado.

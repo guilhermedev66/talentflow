@@ -223,3 +223,32 @@ No início de `DeletionExecutor.RunOnceAsync` (antes de `ClaimAsync`), executar 
   (a) `DeletionExecutor.cs:99` usa `now` inicial em vez de `time.GetUtcNow() + Lease` (ao contrário da linha 122);
   (b) `docs/SECURITY.md:181` lista apenas `AuthService` e `OrganizationsController.Create` como travadores de `AspNetUsers`, omitindo `InvitationAcceptService` (`FOR SHARE`, citado apenas na linha 205);
   (c) `AuditAllowlist.cs:9-19` omite ações organizacionais de lifecycle como `job.*`, `interview.cancelled|completed` e `assessment.version.published|retired` (fail-closed seguro, mas vale confirmar se é intencional na documentação do contrato).
+
+---
+
+## Reverificação final
+
+**Escopo verificado:** `git diff bd7b889..3c0f23e -- src tests` (commit de correção `3c0f23e` sobre a suíte de regressão `ec6dc68`). Nenhum arquivo em `src/` ou `tests/` foi alterado nesta etapa.
+
+### Veredito final
+- **Veredito:** **PASS — `0 BLOCKER` / `0 IMPORTANT`**.
+- **Integridade dos testes:** `git diff ec6dc68..3c0f23e -- tests` está **vazio** — nenhum teste de `M8Round3` (nem de `M8`/`M8Round2`/M1–M7) foi alterado ou afrouxado.
+
+### Confirmação item a item (B1, I1–I4 e opcionais fechados)
+
+| Finding | Status | Evidência no commit `3c0f23e` | Avaliação de regressões / locks / RBAC / auditoria |
+|---|---|---|---|
+| **B1** | **Fechado** | `InvitationService.cs:100`: `if (user is null \|\| !user.IsActive \|\| user.NormalizedEmail != invitation.NormalizedEmail) return false;` sob `AspNetUsers FOR SHARE`. | Fecha a corrida com a Fase 0 (`KillSwitchAsync`, `AspNetUsers FOR UPDATE`) sem criar ciclo de lock (`Organizations FOR UPDATE → OrganizationInvitations FOR UPDATE → AspNetUsers FOR SHARE` não colide com `AuthService`, `OrganizationsController.Create` nem `KillSwitchAsync`). |
+| **I1** | **Fechado** | `OrganizationsController.cs:98-102` (`ChangeRole`), `:119-123` (`Remove`) e `DeletionMaintenanceQueries.cs:81-86` (`HasOtherActiveAdminAsync`) agora fazem `join` com `db.Users` exigindo `u.IsActive`. | Protege a invariante de último Admin ativo em ambos os fluxos (API admin e `DeletionExecutor`) sob `Organizations FOR UPDATE`. Falha fechada em todos os casos (ver observação opcional `R1` abaixo). |
+| **I2** | **Fechado** | `AuditEventsController.cs:67-93`: coleta IDs de `Applications`, `Evaluations`, `ApplicationNotes`, `AssessmentAssignments` e `Interviews` do ator na organização e exclui todos os pares `(TargetType, TargetId)` correspondentes, além de suprimir `note.deleted` para admins com candidatura própria. | Bloqueia o vazamento de avaliações, notas (inclusive `Author`), assessments e entrevistas sobre a própria candidatura sem introduzir `IgnoreQueryFilters` nem vazamento de IP/cursor (ver observação opcional `R2` abaixo). |
+| **I3** | **Fechado** | `DeletionMaintenanceQueries.cs:132-151` (`DisableParticipantSlotsAsync`): materializa `leadInterviewIds` abertas, cancela em `Interviews`, re-seleciona `cancelledInterviewIds` (`Status == Cancelled`) e desativa `InterviewSlots` onde `s.IsActive && (s.UserId == userId \|\| cancelledInterviewIds.Contains(s.InterviewId))`. | Libera slots do `Lead`, do candidato e dos entrevistadores `Panel` (permitindo reagendamento imediato no mesmo horário), preservando entrevistas onde o usuário excluído era apenas `Panel` (ver observação opcional `R3` abaixo). |
+| **I4** | **Fechado** | `DeletionMaintenanceQueries.cs:95-111` (`FailExpiredPoisonPillsAsync`, com `FOR UPDATE SKIP LOCKED` + `LIMIT batch`) + `DeletionExecutor.cs:24-35` (transação atômica marcando `Failed`, `LockedUntil = NULL`, `NextAttemptAt = NULL`, `LastErrorCode = COALESCE(..., 'unexpected_error')`, gravando `AuditEvent("candidate.deletion.execution_failed", OrganizationId: null)` e emitindo `LogCritical` apenas com `RequestId`). | Seguro sob múltiplas réplicas (`SKIP LOCKED`), atômico entre transição e auditoria, zero PII em logs/auditoria e sem impacto sobre `ClaimAsync`. |
+| **O3 / O4 / O5 / O6a** | **Fechados (bônus)** | `LocalFileStorage.cs:74` (`catch { TryDeleteTemp(temp); throw; }`); `DeletionMaintenanceQueries.cs:159-163` (`Interviews` antes de `InterviewSlots`); `RecruiterApplicationsController.cs:169` (`OrganizationId: null`); `RetentionMaintenanceQueries.cs:176-183` + `RetentionPurger.cs:44-50` (`CompleteResumePurgeAsync` retornando `bool` antes de auditar/contar); `DeletionExecutor.cs:108` (`time.GetUtcNow() + Lease`). | Zero regressões; melhora consistência de locks, limpeza de temporários e auditoria. |
+
+### Observações opcionais remanescentes (não bloqueantes)
+
+- **R1 (`OrganizationsController.cs:98-102, 119-123` — edge case funcional fail-closed):** a condição `CountAsync(... && u.IsActive) <= 1` também retorna `409` caso o único Admin ativo tente remover/rebaixar a membership residual de um *outro* Admin cujo usuário já esteja `IsActive == false`. A invariante de segurança nunca é violada (falha fechada); trocar por `!AnyAsync(... && m.Id != target.Id && u.IsActive)` mantém a mesma proteção e permite limpar a membership do admin inativo.
+- **R2 (`AuditEventsController.cs:67-93` — histórico de `note.created`/`note.updated` de nota posteriormente deletada):** `note.deleted` é suprimido para admins com candidatura própria, mas como `ApplicationNotesController.Delete` apaga fisicamente a linha da nota, eventos históricos `note.created`/`note.updated` de uma nota deletada não aparecem em `ownNoteTargets` (embora sem texto e sem vínculo resolvível à candidatura). Para fechamento estrito, filtrar `TargetType == "ApplicationNote"` exigindo existência da nota em outra candidatura da organização.
+- **R3 (`DeletionMaintenanceQueries.DisableParticipantSlotsAsync:132-151` — atomicidade pós-crash):** o método roda fora de transação; um crash abrupto exatamente entre o `UPDATE Interviews` (linha 140) e o `UPDATE InterviewSlots` (linha 148) faria o retry não reencontrar a entrevista já `Cancelled` em `leadInterviewIds`. Envolver os dois `UPDATE`s em uma transação curta fecha essa janela de crash.
+- **Permanecem como `OPTIONAL` da revisão anterior:** `O1` (wCTE não-referenciada em `DeleteExpiredRefreshTokensAsync`), `O2` (amplificação 1:1 de `retention.ip.cleared`) e `O6b/c` (`SECURITY.md:181` e escopo da `AuditAllowlist`).
+
