@@ -73,12 +73,15 @@ public sealed class CandidateAssessmentQueries(ApplicationDbContext db)
     /// The state is part of the UPDATE's WHERE clause and locked rows are skipped, so a concurrent submit always wins and Expired never
     /// overwrites Submitted. Returns the number of assignments expired.
     /// </summary>
-    public Task<int> ExpireDueAsync(DateTimeOffset now, int take, CancellationToken ct) => ExpireAsync(now, take, null, ct);
+    public Task<int> ExpireDueAsync(DateTimeOffset now, int take, CancellationToken ct) => ExpireAsync(now, take, null, null, ct);
 
     /// <summary>Same, restricted to one assignment (the lazy check done on reads).</summary>
-    public Task<int> ExpireIfDueAsync(Guid assignmentId, DateTimeOffset now, CancellationToken ct) => ExpireAsync(now, 1, assignmentId, ct);
+    public Task<int> ExpireIfDueAsync(Guid assignmentId, DateTimeOffset now, CancellationToken ct) => ExpireAsync(now, 1, assignmentId, null, ct);
 
-    private async Task<int> ExpireAsync(DateTimeOffset now, int take, Guid? only, CancellationToken ct)
+    /// <summary>Lazy expiry done on a candidate's list read: ONLY that candidate's own assignments (never other candidates or organizations; the global batch is the background service's).</summary>
+    public Task<int> ExpireOwnDueAsync(Guid candidateUserId, DateTimeOffset now, int take, CancellationToken ct) => ExpireAsync(now, take, null, candidateUserId, ct);
+
+    private async Task<int> ExpireAsync(DateTimeOffset now, int take, Guid? only, Guid? candidate, CancellationToken ct)
     {
         await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
         // Two statements (not "param IS NULL OR ...") so PostgreSQL never has to infer the type of a NULL parameter.
@@ -90,6 +93,17 @@ public sealed class CandidateAssessmentQueries(ApplicationDbContext db)
                     WHERE "Id" = {one}
                       AND (("Status" = 'Pending' AND "DueAt" < {now}) OR ("Status" = 'InProgress' AND COALESCE("SubmitDeadline", "DueAt") < {now}))
                     FOR UPDATE SKIP LOCKED)
+                RETURNING "Id" AS "Value"
+                """).ToListAsync(ct)
+            : candidate is { } owner
+            ? await db.Database.SqlQuery<Guid>($"""
+                UPDATE "AssessmentAssignments" SET "Status" = 'Expired', "ExpiredAt" = {now}
+                WHERE "Id" IN (
+                    SELECT a."Id" FROM "AssessmentAssignments" a
+                    JOIN "Applications" ap ON ap."Id" = a."ApplicationId"
+                    WHERE ap."CandidateUserId" = {owner}
+                      AND ((a."Status" = 'Pending' AND a."DueAt" < {now}) OR (a."Status" = 'InProgress' AND COALESCE(a."SubmitDeadline", a."DueAt") < {now}))
+                    ORDER BY a."DueAt" LIMIT {take} FOR UPDATE OF a SKIP LOCKED)
                 RETURNING "Id" AS "Value"
                 """).ToListAsync(ct)
             : await db.Database.SqlQuery<Guid>($"""

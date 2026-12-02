@@ -34,6 +34,7 @@ public sealed class CandidateInterviewQueries(ApplicationDbContext db)
         public string? Location { get; init; }
         public string? MeetingUrl { get; init; }
         public uint RowVersion { get; init; }
+        public string? LeadName { get; init; }
     }
 
     private IQueryable<Row> Rows(Guid userId) =>
@@ -43,7 +44,12 @@ public sealed class CandidateInterviewQueries(ApplicationDbContext db)
         select new Row
         {
             Id = i.Id, ApplicationId = i.ApplicationId, JobTitle = app.JobTitleSnapshot, OrganizationName = app.OrganizationNameSnapshot, StartsAt = i.StartsAt,
-            DurationMinutes = i.DurationMinutes, Mode = i.Mode, Status = i.Status, Location = i.Location, MeetingUrl = i.MeetingUrl, RowVersion = i.RowVersion
+            DurationMinutes = i.DurationMinutes, Mode = i.Mode, Status = i.Status, Location = i.Location, MeetingUrl = i.MeetingUrl, RowVersion = i.RowVersion,
+            // Correlated subquery: the lead's name comes in the SAME statement (no query per interview). It is only exposed for open interviews (ToView).
+            LeadName = (from p in db.InterviewParticipants.IgnoreQueryFilters()
+                        join u in db.Users on p.UserId equals u.Id
+                        where p.InterviewId == i.Id && p.Role == ParticipantRole.Lead
+                        select u.DisplayName).FirstOrDefault()
         };
 
     public Task<InterviewRef?> FindOwnRefAsync(Guid userId, Guid interviewId, CancellationToken ct) =>
@@ -58,31 +64,24 @@ public sealed class CandidateInterviewQueries(ApplicationDbContext db)
                 SELECT *, xmin FROM "Interviews" WHERE "Id" = {interviewId} AND "ApplicationId" = {applicationId} FOR UPDATE
                 """).IgnoreQueryFilters().FirstOrDefaultAsync(ct);
 
-    private async Task<CandidateInterview> ToViewAsync(Row r, CancellationToken ct)
+    private static CandidateInterview ToView(Row r)
     {
         var open = r.Status is InterviewStatus.Proposed or InterviewStatus.Confirmed;
-        string? lead = null;
-        if (open)
-            lead = await (from p in db.InterviewParticipants.IgnoreQueryFilters().AsNoTracking()
-                          join u in db.Users.AsNoTracking() on p.UserId equals u.Id
-                          where p.InterviewId == r.Id && p.Role == ParticipantRole.Lead
-                          select u.DisplayName).FirstOrDefaultAsync(ct);
         return new CandidateInterview(r.Id, r.ApplicationId, r.JobTitle, r.OrganizationName, r.StartsAt, r.DurationMinutes, r.Mode.ToString(), r.Status.ToString(),
-            open ? r.Location : null, open ? r.MeetingUrl : null, lead, r.RowVersion);
+            open ? r.Location : null, open ? r.MeetingUrl : null, open ? r.LeadName : null, r.RowVersion);
     }
 
     public async Task<CandidateInterview?> GetOwnAsync(Guid userId, Guid interviewId, CancellationToken ct)
     {
         var row = await Rows(userId).Where(r => r.Id == interviewId).FirstOrDefaultAsync(ct);
-        return row is null ? null : await ToViewAsync(row, ct);
+        return row is null ? null : ToView(row);
     }
 
     public async Task<CandidateInterviewPage> ListOwnAsync(Guid userId, int page, int pageSize, CancellationToken ct)
     {
         db.Database.SetCommandTimeout(TimeSpan.FromSeconds(5));
         var rows = await Rows(userId).OrderByDescending(r => r.StartsAt).ThenBy(r => r.Id).Skip((page - 1) * pageSize).Take(pageSize + 1).ToListAsync(ct);
-        var items = new List<CandidateInterview>();
-        foreach (var r in rows.Take(pageSize)) items.Add(await ToViewAsync(r, ct));
+        var items = rows.Take(pageSize).Select(ToView).ToList();
         return new CandidateInterviewPage(items, page, pageSize, rows.Count > pageSize);
     }
 

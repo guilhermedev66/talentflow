@@ -103,6 +103,9 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
 
     public async Task DisableParticipantSlotsAsync(Guid userId, DateTimeOffset now, CancellationToken ct)
     {
+        // Short transaction (or the caller's own): cancelling the interviews and freeing their slots commit together, so a crash between the two
+        // UPDATEs can never leave a Cancelled interview whose slots stay active (a retry would no longer find it among the open ones) (M8 R3).
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
         var leadInterviewIds = await db.Interviews.IgnoreQueryFilters()
             .Where(i => (i.Status == InterviewStatus.Proposed || i.Status == InterviewStatus.Confirmed)
                 && db.InterviewParticipants.IgnoreQueryFilters().Any(p => p.InterviewId == i.Id && p.UserId == userId && p.Role == ParticipantRole.Lead))
@@ -117,6 +120,7 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
         await db.InterviewSlots.IgnoreQueryFilters().Where(s => s.IsActive
                 && (s.UserId == userId || cancelledInterviewIds.Contains(s.InterviewId)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsActive, false), ct);
+        if (tx is not null) await tx.CommitAsync(ct);
     }
 
     public async Task ClaimResumeForDeletionAsync(Guid id, DateTimeOffset lease, CancellationToken ct)

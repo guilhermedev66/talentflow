@@ -401,6 +401,24 @@ public sealed class AssessmentHappyPathTests(PostgresFixture postgres) : Adversa
     }
 
     [Fact]
+    public async Task A_candidate_read_only_expires_that_candidates_own_assignments_never_other_tenants()
+    {
+        var s = await PublishedJobAsync();
+        var quiz = await PublishedQuizAsync(s);
+        var (candidateA, appA) = await AtAssessmentAsync(s);
+        var (_, appB) = await AtAssessmentAsync(s);
+        var own = await AssignAsync(s, appA, quiz, days: 1);
+        var other = await AssignAsync(s, appB, quiz, days: 1);
+
+        _clock.Advance(TimeSpan.FromDays(2));
+        Assert.Equal(HttpStatusCode.OK, (await Send(HttpMethod.Get, Mine, candidateA)).StatusCode);   // the list used to expire up to 50 rows of ANY organization
+
+        Task<string> StatusOf(Guid id) => InDbAsync(db => db.Database.SqlQuery<string>($"SELECT \"Status\"::text AS \"Value\" FROM \"AssessmentAssignments\" WHERE \"Id\" = {id}").SingleAsync());
+        Assert.Equal("Expired", await StatusOf(own));
+        Assert.Equal("Pending", await StatusOf(other));   // left to AssessmentExpiryService / its own candidate
+    }
+
+    [Fact]
     public async Task Expiry_never_overwrites_a_submission()
     {
         var s = await PublishedJobAsync();

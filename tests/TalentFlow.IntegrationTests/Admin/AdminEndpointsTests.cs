@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using System.Net;
 using System.Text.Json;
 using Npgsql;
@@ -126,6 +127,27 @@ public sealed class AdminEndpointsTests(PostgresFixture postgres) : AdversarialT
         var left = await JsonAsync(await CallAsync(HttpMethod.Get, $"/api/organizations/{s.OrgId}/members", survivor, s.OrgId));
         Assert.Single(left.EnumerateArray());
         Assert.Equal("OrganizationAdmin", left[0].GetProperty("role").GetString());
+    }
+
+    [Fact]
+    public async Task An_inactive_admin_does_not_count_as_a_remaining_admin_but_can_be_removed_or_demoted_while_another_active_admin_exists()
+    {
+        // M8 R1: the guard must ask "is there ANOTHER active admin?", not "how many active admins are there?" (the target itself was being counted).
+        var s = await NewOrgAsync();
+        var (inactive, inactiveMembership) = await AddAsync(s, "OrganizationAdmin");
+        var (inactive2, inactiveMembership2) = await AddAsync(s, "OrganizationAdmin");
+        await InDbAsync(db => db.Database.ExecuteSqlInterpolatedAsync($"UPDATE \"AspNetUsers\" SET \"IsActive\" = false WHERE \"Id\" IN ({inactive.UserId}, {inactive2.UserId})"));
+
+        using (var demote = await CallAsync(HttpMethod.Patch, $"/api/organizations/{s.OrgId}/members/{inactiveMembership}", s.Admin, s.OrgId, new { role = "Recruiter" }))
+            Assert.Equal(HttpStatusCode.OK, demote.StatusCode);
+        using (var remove = await CallAsync(HttpMethod.Delete, $"/api/organizations/{s.OrgId}/members/{inactiveMembership2}", s.Admin, s.OrgId))
+            Assert.Equal(HttpStatusCode.NoContent, remove.StatusCode);
+
+        // The one active admin is still protected.
+        var members = await JsonAsync(await CallAsync(HttpMethod.Get, $"/api/organizations/{s.OrgId}/members", s.Admin, s.OrgId));
+        var adminMembership = members.EnumerateArray().Single(m => m.GetProperty("role").GetString() == "OrganizationAdmin").GetProperty("id").GetGuid();
+        using (var last = await CallAsync(HttpMethod.Delete, $"/api/organizations/{s.OrgId}/members/{adminMembership}", s.Admin, s.OrgId))
+            Assert.Equal(HttpStatusCode.Conflict, last.StatusCode);
     }
 
     // ---------------- audit events ----------------

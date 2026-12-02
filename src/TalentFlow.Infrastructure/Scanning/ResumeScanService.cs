@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TalentFlow.Application.Candidates;
 using TalentFlow.Domain;
+using TalentFlow.Domain.Candidates;
 using TalentFlow.Infrastructure.Persistence;
 using TalentFlow.Infrastructure.Storage;
 
@@ -56,32 +57,49 @@ public sealed class ResumeScanService(IServiceScopeFactory scopes, IMalwareScann
             {
                 var failedAt = time.GetUtcNow();
                 await queries.RecordScanAsync(id, null, null, failedAt, ct);
-                Backoff(id, target.Attempts);
+                BackoffOrForget(id, target.Attempts);
                 db.AuditEvents.Add(new AuditEvent(failedAt, null, null, "storage.key_or_format_error", "ResumeFile", id.ToString(), null));
                 await db.SaveChangesAsync(ct);
                 continue;
             }
-            if (bytes is null) { await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct); Backoff(id, target.Attempts); continue; }   // missing/oversized: counts a failure
+            if (bytes is null) { await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct); BackoffOrForget(id, target.Attempts); continue; }   // missing/oversized: counts a failure
 
             var sha = Convert.ToHexString(SHA256.HashData(bytes));
             if (bytes.Length != target.SizeBytes || !string.Equals(sha, target.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct);
-                Backoff(id, target.Attempts);
+                BackoffOrForget(id, target.Attempts);
                 continue;
             }
             switch (await scanner.ScanAsync(bytes, ct))
             {
-                case ScanOutcome.Clean: await queries.RecordScanAsync(id, false, sha, time.GetUtcNow(), ct); break;
-                case ScanOutcome.Infected: await queries.RecordScanAsync(id, true, sha, time.GetUtcNow(), ct); break;
-                case ScanOutcome.Error: await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct); Backoff(id, target.Attempts); break;
-                default: break;   // Unavailable: leave Pending
+                case ScanOutcome.Clean:
+                    await queries.RecordScanAsync(id, false, sha, time.GetUtcNow(), ct);
+                    _retryAfter.Remove(id);
+                    break;
+                case ScanOutcome.Infected:
+                    await queries.RecordScanAsync(id, true, sha, time.GetUtcNow(), ct);
+                    _retryAfter.Remove(id);
+                    break;
+                case ScanOutcome.Error:
+                    await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct);
+                    BackoffOrForget(id, target.Attempts);
+                    break;
+                case ScanOutcome.Unavailable:
+                    Backoff(id, target.Attempts); // retry later without consuming a scan attempt
+                    break;
             }
         }
     }
 
     private void Backoff(Guid id, int attemptsSoFar) =>
         _retryAfter[id] = time.GetUtcNow() + TimeSpan.FromSeconds(Math.Min(300, 5 * Math.Pow(2, attemptsSoFar + 1)));
+
+    private void BackoffOrForget(Guid id, int attemptsSoFar)
+    {
+        if (attemptsSoFar + 1 >= ResumeFile.MaxScanAttempts) _retryAfter.Remove(id);
+        else Backoff(id, attemptsSoFar);
+    }
 
     private static async Task<byte[]?> ReadBoundedAsync(Stream stream, CancellationToken ct)
     {

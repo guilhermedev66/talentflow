@@ -32,7 +32,7 @@ public sealed class PostgresFixture : IAsyncLifetime
 
 public abstract class AdversarialTestBase : IAsyncLifetime
 {
-    private const string SigningKey = "adversarial-integration-test-signing-key-7731";
+    private static readonly string SigningKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
     private WebApplicationFactory<Program>? _factory;
     protected HttpClient Client { get; private set; } = null!;
     protected readonly PostgresFixture Postgres;
@@ -195,7 +195,7 @@ public abstract class AdversarialTestBase : IAsyncLifetime
     }
 
     protected static string HashRefresh(string raw) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw)));
-    protected const string TestSigningKey = SigningKey;
+    protected static readonly string TestSigningKey = SigningKey;
     protected const string TestIssuer = "TalentFlow.AdversarialTests";
     protected const string TestAudience = "TalentFlow.AdversarialTests";
 

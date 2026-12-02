@@ -98,35 +98,44 @@ public sealed class ClamAvScannerTests
     }
 
     [Fact]
-    public async Task Server_that_closes_the_connection_is_error()
+    public async Task Server_that_refuses_to_read_the_request_is_unavailable()
     {
         var (port, server, listener) = await StartAsync(null, closeImmediately: true);
-        try { Assert.Equal(ScanOutcome.Error, await new ClamAvScanner("127.0.0.1", port).ScanAsync(new byte[100], CancellationToken.None)); await server; }
+        try { Assert.Equal(ScanOutcome.Unavailable, await new ClamAvScanner("127.0.0.1", port).ScanAsync(new byte[100], CancellationToken.None)); await server; }
         finally { listener.Stop(); }
     }
 
     [Fact]
-    public async Task Refused_connection_is_error()
+    public async Task Refused_connection_is_unavailable()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
-        Assert.Equal(ScanOutcome.Error, await new ClamAvScanner("127.0.0.1", port, TimeSpan.FromSeconds(2)).ScanAsync(new byte[100], CancellationToken.None));
+        Assert.Equal(ScanOutcome.Unavailable, await new ClamAvScanner("127.0.0.1", port, TimeSpan.FromSeconds(2)).ScanAsync(new byte[100], CancellationToken.None));
     }
 
     [Fact]
-    public async Task Silent_server_times_out_quickly_with_error()
+    public async Task Silent_server_times_out_quickly_as_unavailable()
     {
         var (port, _, listener) = await StartAsync(null, respond: false);
         try
         {
             var started = DateTime.UtcNow;
             var outcome = await new ClamAvScanner("127.0.0.1", port, TimeSpan.FromSeconds(1)).ScanAsync(new byte[100], CancellationToken.None);
-            Assert.Equal(ScanOutcome.Error, outcome);
+            Assert.Equal(ScanOutcome.Unavailable, outcome);
             Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(4));
         }
         finally { listener.Stop(); }
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_is_propagated_instead_of_becoming_a_scan_error()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new ClamAvScanner("127.0.0.1", 3310).ScanAsync(new byte[100], cancellation.Token));
     }
 
     [Fact]

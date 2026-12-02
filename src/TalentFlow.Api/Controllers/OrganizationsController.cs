@@ -96,10 +96,7 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
         var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == orgId && m.RemovedAt == null, ct);
         if (target is null) return NotFound();
         if (target.Role == OrganizationRole.OrganizationAdmin && role != OrganizationRole.OrganizationAdmin &&
-            await (from m in db.Memberships
-                   join u in db.Users on m.UserId equals u.Id
-                   where m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin && u.IsActive
-                   select m.Id).CountAsync(ct) <= 1)
+            !await AnotherActiveAdminExistsAsync(orgId, target.Id, ct))
             return Problem(statusCode: 409, title: "The last organization admin cannot be demoted.");
         target.ChangeRole(role);
         db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "admin.member.role_changed", "Membership", target.Id.ToString(), Ip()));
@@ -117,16 +114,20 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
         var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == orgId && m.RemovedAt == null, ct);
         if (target is null) return NotFound();
         if (target.Role == OrganizationRole.OrganizationAdmin &&
-            await (from m in db.Memberships
-                   join u in db.Users on m.UserId equals u.Id
-                   where m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin && u.IsActive
-                   select m.Id).CountAsync(ct) <= 1)
+            !await AnotherActiveAdminExistsAsync(orgId, target.Id, ct))
             return Problem(statusCode: 409, title: "The last organization admin cannot be removed.");
         target.Remove(time.GetUtcNow());
         db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "admin.member.deactivated", "Membership", target.Id.ToString(), Ip()));
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return NoContent();
     }
+
+    /// <summary>Is there an active admin (active membership AND active account) OTHER than <paramref name="targetMembershipId"/>? Asked this way the target itself, active or not, is never counted (M8 R1).</summary>
+    private Task<bool> AnotherActiveAdminExistsAsync(Guid orgId, Guid targetMembershipId, CancellationToken ct) =>
+        (from m in db.Memberships
+         join u in db.Users on m.UserId equals u.Id
+         where m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin && u.IsActive && m.Id != targetMembershipId
+         select m.Id).AnyAsync(ct);
 
     private async Task<bool> IsOrganizationMemberAsync(Guid orgId) =>
         (await authorization.AuthorizeAsync(User, orgId, "OrganizationMember")).Succeeded;

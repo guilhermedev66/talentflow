@@ -55,7 +55,7 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
             using var client = factory.CreateClient();
 
             // Helper to run one scan pass deterministically.
-            async Task RunScanPassAsync()
+            async Task<ResumeScanService> RunScanPassAsync()
             {
                 var service = new ResumeScanService(
                     factory.Services.GetRequiredService<IServiceScopeFactory>(),
@@ -64,6 +64,7 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                     factory.Services.GetRequiredService<TimeProvider>(),
                     NullLogger<ResumeScanService>.Instance);
                 await service.ScanPendingAsync(CancellationToken.None);
+                return service;
             }
 
             // Create org + published job + candidate profile using main Client (shared Postgres).
@@ -92,12 +93,22 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                 Assert.DoesNotContain("%PDF-", body);
             }
 
+            // Scanner unavailability is retryable and must not consume a resume's bounded verdict attempts.
+            fakeScanner.NextOutcome = ScanOutcome.Unavailable;
+            var unavailableScan = await RunScanPassAsync();
+            var unavailable = await InDbAsync(db => db.ResumeFiles.IgnoreQueryFilters().SingleAsync(r => r.Id == up1.ResumeId));
+            Assert.Equal(ScanStatus.Pending, unavailable.ScanStatus);
+            Assert.Equal(0, unavailable.ScanAttempts);
+            Assert.True(HasRetryAfter(unavailableScan, up1.ResumeId));
+
             // 2. Three Error scan passes -> ScanAttempts == 3, ScanStatus == Error, STILL 409 resume_not_available!
             fakeScanner.NextOutcome = ScanOutcome.Error;
-            for (var i = 0; i < 3; i++) await RunScanPassAsync();
+            ResumeScanService? finalErrorScan = null;
+            for (var i = 0; i < 3; i++) finalErrorScan = await RunScanPassAsync();
             var r1Db = await InDbAsync(db => db.ResumeFiles.IgnoreQueryFilters().SingleAsync(r => r.Id == up1.ResumeId));
             Assert.Equal(ScanStatus.Error, r1Db.ScanStatus);
             Assert.Equal(3, r1Db.ScanAttempts);
+            Assert.False(HasRetryAfter(finalErrorScan!, up1.ResumeId));
 
             using (var dlErr = await SendWithClientAsync(client, HttpMethod.Get,
                 $"/api/organizations/{job1.OrgId}/jobs/{job1.JobId}/applications/{app1Id}/resume", job1.Admin, orgHeader: job1.OrgId))
@@ -110,10 +121,11 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
             var pdf2 = MakeValidPdf("scan-infected-2");
             var up2 = await UploadResumeAsync(cand.Session, pdf2, "infected.pdf", client);
             fakeScanner.NextOutcome = ScanOutcome.Infected;
-            await RunScanPassAsync();
+            var infectedScan = await RunScanPassAsync();
             var r2Db = await InDbAsync(db => db.ResumeFiles.IgnoreQueryFilters().SingleAsync(r => r.Id == up2.ResumeId));
             Assert.Equal(ScanStatus.Infected, r2Db.ScanStatus);
             Assert.False(r2Db.IsCurrent);
+            Assert.False(HasRetryAfter(infectedScan, up2.ResumeId));
 
             using (var candDlInf = await SendWithClientAsync(client, HttpMethod.Get, $"/api/candidates/me/resumes/{up2.ResumeId}/download", cand.Session))
                 AssertProblemJson(candDlInf, HttpStatusCode.NotFound);
@@ -125,10 +137,11 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                 Assert.Equal(HttpStatusCode.OK, setCur.StatusCode);
 
             fakeScanner.NextOutcome = ScanOutcome.Clean;
-            await RunScanPassAsync();
+            var cleanScan = await RunScanPassAsync();
             var r3Db = await InDbAsync(db => db.ResumeFiles.IgnoreQueryFilters().SingleAsync(r => r.Id == up3.ResumeId));
             Assert.Equal(ScanStatus.Clean, r3Db.ScanStatus);
             Assert.Equal(r3Db.Sha256, r3Db.ScannedSha256);
+            Assert.False(HasRetryAfter(cleanScan, up3.ResumeId));
 
             Guid app2Id;
             using (var apply2 = await SendWithClientAsync(client, HttpMethod.Post, $"/api/jobs/{job2.JobId}/applications", cand.Session, new { }))
@@ -217,6 +230,7 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                     builder.UseSetting("Jwt:Issuer", TestIssuer);
                     builder.UseSetting("Jwt:Audience", TestAudience);
                     builder.UseSetting("AllowedHosts", "localhost");
+                    builder.UseSetting("Proxy:Mode", "Direct");
                     builder.UseSetting("Storage:Root", tempStorage);
                     builder.UseSetting("Scanner:Mode", "Skipped");
                     ConfigureStorageEncryption(builder);
@@ -244,6 +258,7 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                         builder.UseSetting("Jwt:Issuer", TestIssuer);
                         builder.UseSetting("Jwt:Audience", TestAudience);
                         builder.UseSetting("AllowedHosts", "localhost");
+                        builder.UseSetting("Proxy:Mode", "Direct");
                         builder.UseSetting("Storage:Root", tempStorage);
                         builder.UseSetting("Scanner:Mode", mode);
                     ConfigureStorageEncryption(builder);
@@ -264,6 +279,7 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                 builder.UseSetting("Jwt:Issuer", TestIssuer);
                 builder.UseSetting("Jwt:Audience", TestAudience);
                 builder.UseSetting("AllowedHosts", "localhost");
+                builder.UseSetting("Proxy:Mode", "Direct");
                 builder.UseSetting("Storage:Root", tempStorage);
                 builder.UseSetting("Scanner:Mode", "ClamAv");
                 builder.UseSetting("Scanner:ClamAv:Host", "127.0.0.1");
@@ -368,5 +384,13 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
         public ScannerMode Mode => ScannerMode.ClamAv;
         public ScanOutcome NextOutcome { get; set; } = ScanOutcome.Clean;
         public Task<ScanOutcome> ScanAsync(ReadOnlyMemory<byte> content, CancellationToken ct) => Task.FromResult(NextOutcome);
+    }
+
+    private static bool HasRetryAfter(ResumeScanService service, Guid resumeId)
+    {
+        var field = typeof(ResumeScanService).GetField("_retryAfter", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        var retries = Assert.IsType<Dictionary<Guid, DateTimeOffset>>(field!.GetValue(service));
+        return retries.ContainsKey(resumeId);
     }
 }

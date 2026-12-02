@@ -70,9 +70,6 @@ public sealed class AuditEventsController(ApplicationDbContext db, TimeProvider 
         var ownEvaluationTargets = ownApplicationIds.Count == 0 ? [] : (await db.Evaluations.AsNoTracking()
             .Where(x => x.OrganizationId == orgId && ownApplicationIds.Contains(x.ApplicationId)).Select(x => x.Id).ToListAsync(ct))
             .Select(id => id.ToString()).ToList();
-        var ownNoteTargets = ownApplicationIds.Count == 0 ? [] : (await db.ApplicationNotes.AsNoTracking()
-            .Where(x => x.OrganizationId == orgId && ownApplicationIds.Contains(x.ApplicationId)).Select(x => x.Id).ToListAsync(ct))
-            .Select(id => id.ToString()).ToList();
         var ownAssignmentTargets = ownApplicationIds.Count == 0 ? [] : (await db.AssessmentAssignments.AsNoTracking()
             .Where(x => x.OrganizationId == orgId && ownApplicationIds.Contains(x.ApplicationId)).Select(x => x.Id).ToListAsync(ct))
             .Select(id => id.ToString()).ToList();
@@ -85,11 +82,12 @@ public sealed class AuditEventsController(ApplicationDbContext db, TimeProvider 
             query = query.Where(e =>
                 !(e.TargetType == "Application" && e.TargetId != null && ownApplicationTargets.Contains(e.TargetId))
                 && !(e.TargetType == "Evaluation" && e.TargetId != null && ownEvaluationTargets.Contains(e.TargetId))
-                && !(e.TargetType == "ApplicationNote" && e.TargetId != null && ownNoteTargets.Contains(e.TargetId))
                 && !(e.TargetType == "AssessmentAssignment" && e.TargetId != null && ownAssignmentTargets.Contains(e.TargetId))
                 && !(e.TargetType == "Interview" && e.TargetId != null && ownInterviewTargets.Contains(e.TargetId))
-                // Deleted notes have no row left to resolve their application, so suppress this event class for conflicted admins.
-                && !(e.Action == "note.deleted" && e.TargetType == "ApplicationNote"));
+                // Notes are physically deleted, so an event of a note that no longer exists cannot be tied to an application. For an admin with a
+                // candidacy of their own, a note event is shown ONLY while the note still exists on someone else's application (M8 R2).
+                && !(e.TargetType == "ApplicationNote" && !db.ApplicationNotes.Any(n => n.OrganizationId == orgId && !ownApplicationIds.Contains(n.ApplicationId)
+                                                                                         && n.Id.ToString() == e.TargetId)));
         if (afterAt is { } cAt) query = query.Where(e => e.At < cAt || (e.At == cAt && e.Id.CompareTo(afterId) < 0));
         var rows = await query.OrderByDescending(e => e.At).ThenByDescending(e => e.Id).Take(pageSize + 1)
             .Select(e => new { e.Id, e.At, e.Action, e.TargetType, e.TargetId, e.ActorUserId }).ToListAsync(ct);

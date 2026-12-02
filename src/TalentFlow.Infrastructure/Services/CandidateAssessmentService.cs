@@ -36,7 +36,7 @@ public sealed class CandidateAssessmentService(ApplicationDbContext db, ICurrent
 
     public async Task<CandidateAssessmentPage> ListAsync(Guid userId, int page, int pageSize, CancellationToken ct)
     {
-        await queries.ExpireDueAsync(time.GetUtcNow(), 50, ct);   // cheap, set-based, state-conditioned
+        await queries.ExpireOwnDueAsync(userId, time.GetUtcNow(), 50, ct);   // only THIS candidate's rows; the global batch belongs to AssessmentExpiryService (M6 O1)
         return await queries.ListOwnAsync(userId, page, pageSize, ct);
     }
 

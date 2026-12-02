@@ -177,14 +177,14 @@ public sealed class ClamAvScannerProtocolRegressionTests
 
     [Fact]
     [Trait("finding", "M4-CR-I4")]
-    public async Task I4_timeout_returns_error_never_clean_control()
+    public async Task I4_timeout_returns_unavailable_never_clean_control()
     {
         var (port, _, listener) = await StartFakeServerAsync(null, respond: false);
         try
         {
             var outcome = await new ClamAvScanner("127.0.0.1", port, TimeSpan.FromMilliseconds(500))
                 .ScanAsync(Encoding.ASCII.GetBytes("%PDF-1.4\n%%EOF"), CancellationToken.None);
-            Assert.Equal(ScanOutcome.Error, outcome);
+            Assert.Equal(ScanOutcome.Unavailable, outcome);
         }
         finally { listener.Stop(); }
     }

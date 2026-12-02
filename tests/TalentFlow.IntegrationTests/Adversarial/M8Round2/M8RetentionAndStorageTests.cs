@@ -350,8 +350,12 @@ public sealed class M8RetentionAndStorageTests(PostgresFixture postgres) : M8Rou
                 using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
                 {
                     b.UseEnvironment("Production");
+                    b.UseSetting("ConnectionStrings:DefaultConnection", Postgres.ConnectionString);
                     b.UseSetting("Jwt:SigningKey", TestSigningKey);
+                    b.UseSetting("Jwt:Issuer", TestIssuer);
+                    b.UseSetting("Jwt:Audience", TestAudience);
                     b.UseSetting("AllowedHosts", "api.talentflow.test");
+                    b.UseSetting("Proxy:Mode", "Direct");
                     b.UseSetting("Storage:Root", StorageRoot);
                     b.UseSetting("Scanner:Mode", "ClamAv");
                     b.UseSetting("Scanner:ClamAv:Host", "127.0.0.1");

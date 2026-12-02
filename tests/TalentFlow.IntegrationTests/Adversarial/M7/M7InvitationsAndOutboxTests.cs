@@ -157,7 +157,10 @@ public sealed class M7InvitationsAndOutboxTests(PostgresFixture postgres)
             builder.UseSetting("Jwt:Issuer", TestIssuer);
             builder.UseSetting("Jwt:Audience", TestAudience);
             builder.UseSetting("AllowedHosts", "api.talentflow.test");
+            builder.UseSetting("Proxy:Mode", "Direct");
             builder.UseSetting("Storage:Root", StorageRoot);
+            builder.UseSetting("Storage:Encryption:KeyId", "m7test");
+            builder.UseSetting("Storage:Encryption:Key", Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray()));
             builder.UseSetting("Scanner:Mode", "ClamAv");
             builder.UseSetting("Scanner:ClamAv:Host", "127.0.0.1");
             builder.UseSetting("Scanner:ClamAv:Port", "3310");

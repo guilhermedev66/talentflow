@@ -43,7 +43,7 @@ public static class MeetingUrlRules
     {
         var text = value?.Trim();
         if (string.IsNullOrEmpty(text) || text.Length > InterviewLimits.MaxMeetingUrl) throw Bad(field);
-        if (text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || TextRules.IsBidiControl(c) || c > 0x7E)) throw Bad(field);
+        if (text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || TextRules.IsBidiControl(c) || c > 0x7E || c == '\\')) throw Bad(field);   // '\\' is read as '/' by WHATWG browsers (evil.com\\@host): never accepted anywhere
         if (!text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) throw Bad(field);
         // The authority as WRITTEN (up to the first / ? #): an '@' there is a credentials separator even when the user info is empty
         // ("https://@host"), a classic parser-confusion/phishing shape. System.Uri normalizes it away, so it must be checked on the raw text.

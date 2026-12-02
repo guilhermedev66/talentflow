@@ -569,4 +569,171 @@ public sealed class InterviewsAndInvitationsTests(PostgresFixture postgres) : Ad
         Assert.Equal(1, JsonDocument.Parse(body).RootElement.GetProperty("interviews").GetArrayLength());
         foreach (var forbidden in new[] { "meetingUrl", "SECRET_LINK_CANARY", "participants", lead.UserId.ToString() }) Assert.DoesNotContain(forbidden, body, StringComparison.OrdinalIgnoreCase);
     }
+
+    // ===================== M9 faixa B: N+1 (M7 O1) =====================
+
+    private sealed class CommandCounter : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public int Count;
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref Count);
+            return await base.ReaderExecutingAsync(command, eventData, result, ct);
+        }
+    }
+
+    private (TalentFlow.Infrastructure.Persistence.ApplicationDbContext Db, CommandCounter Counter) CountingContext(IServiceScope scope)
+    {
+        var counter = new CommandCounter();
+        var options = new DbContextOptionsBuilder<TalentFlow.Infrastructure.Persistence.ApplicationDbContext>()
+            .UseNpgsql(Postgres.ConnectionString).AddInterceptors(counter).Options;
+        var tenant = scope.ServiceProvider.GetRequiredService<TalentFlow.Infrastructure.Persistence.ICurrentTenant>();
+        return (new TalentFlow.Infrastructure.Persistence.ApplicationDbContext(options, tenant), counter);
+    }
+
+    [Fact]
+    public async Task Candidate_interview_list_is_one_query_per_page_regardless_of_the_number_of_interviews()
+    {
+        var s = await JobAsync();
+        var lead = await RecruiterAsync(s);
+        var (candidate, appId) = await AtInterviewAsync(s);
+        for (var i = 0; i < 4; i++) await CreatedAsync(s, appId, Slot(3 + i, 10), 60, lead);
+
+        using var scope = CreateScope();
+        var (db, counter) = CountingContext(scope);
+        await using var _ = db;
+        var page = await new TalentFlow.Infrastructure.Persistence.CandidateInterviewQueries(db).ListOwnAsync(candidate.UserId, 1, 50, CancellationToken.None);
+        Assert.Equal(4, page.Items.Count);
+        Assert.All(page.Items, item => Assert.False(string.IsNullOrEmpty(item.LeadDisplayName)));
+        Assert.Equal(1, counter.Count);
+    }
+
+    [Fact]
+    public async Task Recruiter_interview_list_is_one_query_with_participants_and_matches_the_http_view()
+    {
+        var s = await JobAsync();
+        var lead = await RecruiterAsync(s);
+        var (_, appId) = await AtInterviewAsync(s);
+        for (var i = 0; i < 3; i++) await CreatedAsync(s, appId, Slot(3 + i, 10), 60, lead);
+
+        using var scope = CreateScope();
+        scope.ServiceProvider.GetRequiredService<TalentFlow.Infrastructure.Persistence.ICurrentTenant>().OrganizationId = s.OrgId;
+        var (db, counter) = CountingContext(scope);
+        await using var _ = db;
+        var rows = await new TalentFlow.Infrastructure.Persistence.InterviewListQueries(db).ListAsync(s.JobId, appId, CancellationToken.None);
+        Assert.Equal(3, rows.Count);
+        Assert.All(rows, r => Assert.Equal(lead.UserId, Assert.Single(r.Participants).UserId));
+        Assert.Equal(1, counter.Count);
+
+        var http = await Json(await Send(HttpMethod.Get, $"{AppPath(s, appId)}/interviews", s.Admin, orgHeader: s.OrgId));
+        Assert.Equal(3, http.GetArrayLength());
+        Assert.Equal(lead.UserId, http[0].GetProperty("participants")[0].GetProperty("userId").GetGuid());
+    }
+
+    // ===================== M9 faixa B: size limit + unknown query (I6 / M7 O2) =====================
+
+    private static StringContent Huge(string json = "{{\"pad\":\"{0}\"}}") =>
+        new(string.Format(json, new string('a', 40 * 1024)), Encoding.UTF8, "application/json");
+
+    private async Task<HttpResponseMessage> Raw(HttpMethod method, string path, Session? user, HttpContent? content, Guid? orgHeader = null)
+    {
+        using var request = user is null ? new HttpRequestMessage(method, path) : orgHeader is null ? AuthorizedRequest(method, path, user) : OrgRequest(method, path, user, orgHeader.Value);
+        request.Content = content;
+        return await Client.SendAsync(request);
+    }
+
+    [Fact]
+    public async Task Unknown_query_and_oversized_bodies_never_beat_401_or_404()
+    {
+        var s = await JobAsync();
+        var recruiter = await RecruiterAsync(s);
+        var (_, appId) = await AtInterviewAsync(s);
+        var interviews = $"{AppPath(s, appId)}/interviews";
+        var invitations = $"/api/organizations/{s.OrgId}/invitations";
+
+        // Anonymous: 401 first, whatever the query or the body.
+        foreach (var path in new[] { interviews + "?x=1", invitations + "?x=1", "/api/invitations/accept?x=1" })
+            Assert.Equal(HttpStatusCode.Unauthorized, (await Raw(HttpMethod.Post, path, null, Huge())).StatusCode);
+
+        // A Recruiter on an Admin-only route (invitations): the uniform 404 wins over 400/413.
+        Assert.Equal(HttpStatusCode.NotFound, (await Raw(HttpMethod.Post, invitations + "?x=1", recruiter.Session, Huge(), s.OrgId)).StatusCode);
+
+        // A non-member of the organization: 404 on both (never a 400/413 oracle).
+        var outsider = await CreateSessionAsync();
+        Assert.Equal(HttpStatusCode.NotFound, (await Raw(HttpMethod.Post, interviews + "?x=1", outsider, Huge(), s.OrgId)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Raw(HttpMethod.Post, invitations + "?x=1", outsider, Huge(), s.OrgId)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Authorized_callers_get_400_for_unknown_query_and_413_for_oversized_bodies()
+    {
+        var s = await JobAsync();
+        var (_, appId) = await AtInterviewAsync(s);
+        var interviews = $"{AppPath(s, appId)}/interviews";
+        var invitations = $"/api/organizations/{s.OrgId}/invitations";
+        var json = (string text) => new StringContent(text, Encoding.UTF8, "application/json");
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await Raw(HttpMethod.Post, interviews + "?debug=1", s.Admin, json("{}"), s.OrgId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Raw(HttpMethod.Post, interviews + "/" + Guid.NewGuid() + "/reschedule?x=1", s.Admin, json("{}"), s.OrgId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Raw(HttpMethod.Post, invitations + "?x=1", s.Admin, json("{}"), s.OrgId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Raw(HttpMethod.Post, "/api/invitations/accept?token=abc", s.Admin, json("{}"))).StatusCode);
+
+        foreach (var path in new[] { interviews, interviews + "/" + Guid.NewGuid() + "/reschedule", invitations })
+        {
+            var res = await Raw(HttpMethod.Post, path, s.Admin, Huge(), s.OrgId);
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, res.StatusCode);
+            Assert.DoesNotContain("Kestrel", await res.Content.ReadAsStringAsync());
+        }
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await Raw(HttpMethod.Post, "/api/invitations/accept", s.Admin, Huge())).StatusCode);
+
+        // Normal use is unaffected.
+        Assert.Equal(HttpStatusCode.OK, (await Raw(HttpMethod.Get, interviews, s.Admin, null, s.OrgId)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Raw(HttpMethod.Get, invitations + "?page=1&pageSize=5", s.Admin, null, s.OrgId)).StatusCode);
+    }
+
+    // ===================== M9 faixa B: M8 R3 =====================
+
+    private sealed class TransactionCounter : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
+    {
+        public int Started, Committed;
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbTransaction>> TransactionStartingAsync(
+            System.Data.Common.DbConnection connection, Microsoft.EntityFrameworkCore.Diagnostics.TransactionStartingEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbTransaction> result, CancellationToken ct = default)
+        { Interlocked.Increment(ref Started); return base.TransactionStartingAsync(connection, eventData, result, ct); }
+        public override Task TransactionCommittedAsync(System.Data.Common.DbTransaction transaction, Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData, CancellationToken ct = default)
+        { Interlocked.Increment(ref Committed); return base.TransactionCommittedAsync(transaction, eventData, ct); }
+    }
+
+    [Fact]
+    public async Task Disabling_participant_slots_cancels_the_interviews_and_frees_their_slots_in_one_short_transaction()
+    {
+        var s = await JobAsync();
+        var lead = await RecruiterAsync(s);
+        var (_, appId) = await AtInterviewAsync(s);
+        var (interviewId, _) = await CreatedAsync(s, appId, Slot(3, 10), 60, lead);
+
+        using var scope = CreateScope();
+        scope.ServiceProvider.GetRequiredService<TalentFlow.Infrastructure.Persistence.ICurrentTenant>().OrganizationId = s.OrgId;
+        var counter = new TransactionCounter();
+        var options = new DbContextOptionsBuilder<TalentFlow.Infrastructure.Persistence.ApplicationDbContext>().UseNpgsql(Postgres.ConnectionString).AddInterceptors(counter).Options;
+        await using var db = new TalentFlow.Infrastructure.Persistence.ApplicationDbContext(options, scope.ServiceProvider.GetRequiredService<TalentFlow.Infrastructure.Persistence.ICurrentTenant>());
+
+        await new TalentFlow.Infrastructure.Persistence.DeletionMaintenanceQueries(db).DisableParticipantSlotsAsync(lead.UserId, DateTimeOffset.UtcNow, CancellationToken.None);
+
+        // The Interviews UPDATE and the InterviewSlots UPDATE commit together (a crash between them can no longer strand an interview cancelled with live slots).
+        Assert.Equal((1, 1), (counter.Started, counter.Committed));
+        Assert.Equal(InterviewStatus.Cancelled, await InDbAsync(x => x.Interviews.IgnoreQueryFilters().Where(i => i.Id == interviewId).Select(i => i.Status).SingleAsync()));
+        Assert.Equal(0, await InDbAsync(x => x.InterviewSlots.IgnoreQueryFilters().CountAsync(sl => sl.InterviewId == interviewId && sl.IsActive)));
+
+        // Inside a caller's transaction it joins it instead of opening another one.
+        counter.Started = counter.Committed = 0;
+        await using (var outer = await db.Database.BeginTransactionAsync())
+        {
+            await new TalentFlow.Infrastructure.Persistence.DeletionMaintenanceQueries(db).DisableParticipantSlotsAsync(lead.UserId, DateTimeOffset.UtcNow, CancellationToken.None);
+            await outer.CommitAsync();
+        }
+        Assert.Equal((1, 1), (counter.Started, counter.Committed));
+    }
 }

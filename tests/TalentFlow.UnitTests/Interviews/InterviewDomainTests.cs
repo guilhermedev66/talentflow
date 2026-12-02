@@ -48,6 +48,17 @@ public class MeetingUrlRulesTests
         Assert.Equal("meetingUrl", e.Field);
     }
 
+    [Theory]
+    [InlineData(@"https://evil.com\@meet.example.com/room")]
+    [InlineData(@"https://meet.example.com\room")]
+    [InlineData(@"https://meet.example.com/room\x")]
+    [InlineData("https://meet.example.com/room?x=a\\b")]
+    public void A_backslash_anywhere_is_rejected_because_browsers_read_it_as_a_slash(string url)
+    {
+        var e = Assert.Throws<InterviewValidationException>(() => MeetingUrlRules.Validate(url));
+        Assert.Equal("meetingUrl", e.Field);
+    }
+
     [Fact]
     public void A_link_longer_than_500_characters_is_rejected() =>
         Assert.Throws<InterviewValidationException>(() => MeetingUrlRules.Validate("https://meet.example.com/" + new string('a', 500)));

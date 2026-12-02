@@ -108,8 +108,11 @@ public sealed class NotificationDispatcher(ApplicationDbContext db, INotificatio
         // A row whose lease expired while it was on its LAST attempt is a poison pill (the worker died or hung on it): dead, never sent again.
         await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE "Notifications" SET "DeliveryStatus" = 'Dead', "LockedUntil" = NULL, "TerminalAt" = COALESCE("TerminalAt", {now})
-                WHERE "DeliveryStatus" = 'Processing' AND "LockedUntil" < {now} AND "Attempts" >= {max}
-                """, ct);
+                WHERE "Id" IN (
+                    SELECT "Id" FROM "Notifications"
+                    WHERE "DeliveryStatus" = 'Processing' AND "LockedUntil" < {now} AND "Attempts" >= {max}
+                    ORDER BY "LockedUntil" LIMIT {batch} FOR UPDATE SKIP LOCKED)
+                """, ct);   // bounded per cycle and never waits on a row another replica holds; the next cycle takes the rest
         var claimed = await db.Database.SqlQuery<Claim>($"""
                 UPDATE "Notifications" SET "DeliveryStatus" = 'Processing', "LockedUntil" = {lease}, "Attempts" = "Attempts" + 1
                 WHERE "Id" IN (

@@ -5,8 +5,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-talentflow}
       POSTGRES_USER: ${POSTGRES_USER:-talentflow}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [database]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -15,10 +16,20 @@ services:
   # Optional malware scanner for resume uploads. Start with: docker compose --profile scan up -d clamav
   # Point the API at it with Scanner:Mode=ClamAv, Scanner:ClamAv:Host=127.0.0.1, Scanner:ClamAv:Port=3310.
   clamav:
-    image: clamav/clamav:stable
+    image: clamav/clamav:1.4.3@sha256:d39ad368e587cc204f71675c3982adbc6717b8c4cb309a7ee9a3213f7e684c50
     profiles: ["scan"]
     ports: ["127.0.0.1:3310:3310"]
     volumes: [clamdb:/var/lib/clamav]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+      - /run/clamav:rw,noexec,nosuid,size=16m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 128
+    networks: [scanner]
     healthcheck:
       test: ["CMD-SHELL", "clamdcheck.sh || exit 1"]
       interval: 30s
@@ -28,3 +39,7 @@ services:
 volumes:
   pgdata:
   clamdb:
+networks:
+  database:
+    internal: true
+  scanner:

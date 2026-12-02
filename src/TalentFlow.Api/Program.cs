@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -19,25 +20,16 @@ using TalentFlow.Infrastructure.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 var testing = builder.Environment.IsEnvironment("Testing");
+var startupSettings = TalentFlow.Api.StartupConfiguration.Validate(builder.Configuration, builder.Environment);
 var storageEncryption = TalentFlow.Infrastructure.Storage.StorageEncryptionOptions.Load(builder.Configuration, builder.Environment);
 var signingKey = builder.Configuration["Jwt:SigningKey"];
-if (!testing && string.IsNullOrWhiteSpace(signingKey))
-    throw new InvalidOperationException("Configure Jwt:SigningKey using user-secrets or environment variable Jwt__SigningKey.");
-if (!string.IsNullOrWhiteSpace(signingKey) && Encoding.UTF8.GetByteCount(signingKey) < 32)
-    throw new InvalidOperationException("Jwt:SigningKey must contain at least 32 UTF-8 bytes.");
-
-var issuer = builder.Configuration["Jwt:Issuer"] ?? "TalentFlow";
-var audience = builder.Configuration["Jwt:Audience"] ?? "TalentFlow.Api";
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? "Host=localhost;Database=talentflow;Username=talentflow";
-if (!builder.Environment.IsDevelopment() && !testing)
-{
-    var allowedHosts = builder.Configuration["AllowedHosts"];
-    if (string.IsNullOrWhiteSpace(allowedHosts) || allowedHosts.Split(';').Any(host => host.Trim() is "" or "*"))
-        throw new InvalidOperationException("Configure AllowedHosts with explicit host names outside Development and Testing; '*' is not allowed.");
-}
+var issuer = startupSettings.JwtIssuer;
+var audience = startupSettings.JwtAudience;
+var connectionString = startupSettings.ConnectionString;
 
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    TalentFlow.Api.StartupConfiguration.ConfigureForwardedHeaders(options, startupSettings));
 builder.Services.AddScoped<ICurrentTenant, CurrentTenant>();
 builder.Services.AddScoped<MembershipQueries>();
 builder.Services.AddDbContext<ApplicationDbContext>(options => options.UseNpgsql(connectionString,
@@ -238,13 +230,20 @@ builder.Services.AddCors(options => options.AddPolicy("configured-origins", poli
 }));
 
 var app = builder.Build();
+if (string.Equals(startupSettings.ProxyMode, "ReverseProxy", StringComparison.OrdinalIgnoreCase))
+    app.UseForwardedHeaders();
 app.UseExceptionHandler();
+app.UseStatusCodePages();
 app.Use(async (context, next) =>
 {
     context.Response.OnStarting(() =>
     {
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        if (!context.Response.Headers.ContainsKey("Content-Security-Policy"))
+            context.Response.Headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'";
+        if (!builder.Environment.IsDevelopment() && !testing && context.Request.IsHttps)
+            context.Response.Headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
         if (context.Request.Path.StartsWithSegments("/api/auth") || context.Request.Path.StartsWithSegments("/api/candidates")
             || context.Request.Path.StartsWithSegments("/api/organizations") || context.Request.Path.StartsWithSegments("/api/invitations")
             || context.Request.Path.StartsWithSegments("/api/notifications"))
@@ -285,6 +284,25 @@ app.Use(async (context, next) =>
             await WriteTenantNotFoundAsync(context);
             return;
         }
+    }
+    await next();
+});
+app.Use(async (context, next) =>
+{
+    // The collection root has a defined method boundary. Reject it only after authentication,
+    // rate limiting, and the tenant gate. Unknown public job subroutes continue to fallback auth.
+    if (context.Request.Path.Equals("/api/jobs", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(context.GetEndpoint()?.DisplayName, "405 HTTP Method Not Supported", StringComparison.Ordinal))
+    {
+        context.Response.StatusCode = StatusCodes.Status405MethodNotAllowed;
+        return;
+    }
+    // Authentication and rate limiting have already run. Keep unmatched public job routes
+    // behind the fallback authorization policy; other unmatched routes are ordinary 404s.
+    if (context.GetEndpoint() is null && !context.Request.Path.StartsWithSegments("/api/jobs"))
+    {
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return;
     }
     await next();
 });

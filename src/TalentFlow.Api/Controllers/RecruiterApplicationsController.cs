@@ -189,7 +189,7 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
     private async Task<Dictionary<Guid, JobStage>> StagesOfJobAsync(Guid jobId, CancellationToken ct) =>
         await db.JobStages.AsNoTracking().Where(s => s.JobId == jobId).ToDictionaryAsync(s => s.Id, ct);
 
-    private bool AllowSkipped => !environment.IsProduction() && scanner.Mode == ScannerMode.Skipped;
+    private bool AllowSkipped => (environment.IsDevelopment() || environment.IsEnvironment("Testing")) && scanner.Mode == ScannerMode.Skipped;
 
     private Task<bool> JobExistsAsync(Guid jobId, CancellationToken ct) => db.Jobs.AsNoTracking().AnyAsync(j => j.Id == jobId, ct);
 

@@ -7,7 +7,7 @@ namespace TalentFlow.Infrastructure.Scanning;
 
 /// <summary>
 /// ClamAV INSTREAM client over TCP. Host and port come ONLY from configuration (constructor), never from user input.
-/// Any failure (refused, timeout, malformed answer, oversized input) is reported as Error, which is treated as not clean.
+/// Transport availability and protocol verdict failures are distinguished; neither is treated as clean.
 /// </summary>
 public sealed class ClamAvScanner : IMalwareScanner
 {
@@ -67,9 +67,17 @@ public sealed class ClamAvScanner : IMalwareScanner
             if (text.StartsWith("stream: ", StringComparison.Ordinal) && text.EndsWith(" FOUND", StringComparison.Ordinal)) return ScanOutcome.Infected;
             return ScanOutcome.Error;
         }
-        catch (Exception e) when (e is SocketException or IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return ScanOutcome.Error;   // never surface details
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return ScanOutcome.Unavailable; // scanner timeout; do not count as a file verdict
+        }
+        catch (Exception e) when (e is SocketException or IOException or ObjectDisposedException)
+        {
+            return ScanOutcome.Unavailable; // daemon/network unavailable; never surface details
         }
     }
 }

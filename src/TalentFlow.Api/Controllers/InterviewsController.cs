@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using TalentFlow.Api.Http;
 using TalentFlow.Domain.Interviews;
 using TalentFlow.Domain.Jobs;
 using TalentFlow.Infrastructure.Persistence;
@@ -19,10 +20,13 @@ namespace TalentFlow.Api.Controllers;
 /// </summary>
 [Authorize(Policy = "OrganizationRouteMember")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+[StrictQuery]   // these routes take no query string: any key is a 400, after the authorization (401/404 first)
 [Route("api/organizations/{orgId:guid}/jobs/{jobId:guid}/applications/{applicationId:guid}/interviews")]
 public sealed class InterviewsController(ApplicationDbContext db, TimeProvider clock, InterviewService service) : FeedbackControllerBase(db, clock)
 {
     private static readonly Regex Offset = new(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?(Z|[+-]\d{2}:\d{2})$", RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    private const long MaxBodyBytes = 32 * 1024;
 
     public sealed record ParticipantDto(Guid? UserId, string? Role);
     public sealed record InterviewRequest(string? StartsAt, int? DurationMinutes, string? Mode, string? Location, string? MeetingUrl, List<ParticipantDto>? Participants);
@@ -30,7 +34,7 @@ public sealed class InterviewsController(ApplicationDbContext db, TimeProvider c
     public sealed record InterviewView(Guid Id, Guid ApplicationId, DateTimeOffset StartsAt, DateTimeOffset EndsAt, int DurationMinutes, string Mode, string? Location,
         string? MeetingUrl, string Status, int Version, DateTimeOffset CreatedAt, IReadOnlyList<ParticipantView> Participants);
 
-    [HttpPost, EnableRateLimiting("interviews-write")]
+    [HttpPost, EnableRateLimiting("interviews-write"), RequestSizeLimit(MaxBodyBytes), BodyLimit(MaxBodyBytes)]
     public async Task<IActionResult> Create(Guid orgId, Guid jobId, Guid applicationId, [FromBody] InterviewRequest? request, CancellationToken ct)
     {
         try
@@ -50,9 +54,8 @@ public sealed class InterviewsController(ApplicationDbContext db, TimeProvider c
         var (ctx, error) = await ResolveAsync(orgId, jobId, applicationId, lockShared: false, ct);
         if (ctx is null) return error!;
         if (await CompetesForJobAsync(jobId, applicationId, ct)) return Missing();
-        var rows = await Db.Interviews.AsNoTracking().Where(i => i.ApplicationId == applicationId && i.JobId == jobId).OrderBy(i => i.StartsAt).ToListAsync(ct);
-        var views = new List<InterviewView>();
-        foreach (var i in rows) views.Add(await ViewAsync(i, ct));
+        var rows = await new InterviewListQueries(Db).ListAsync(jobId, applicationId, ct);   // one statement: interviews + participants
+        var views = rows.Select(r => ToView(r.Interview, r.Participants.Select(p => new ParticipantView(p.UserId, p.DisplayName, p.Role.ToString())).ToList())).ToList();
         return Ok(views);
     }
 
@@ -68,7 +71,7 @@ public sealed class InterviewsController(ApplicationDbContext db, TimeProvider c
         return Ok(await ViewAsync(interview, ct));
     }
 
-    [HttpPost("{interviewId:guid}/reschedule"), EnableRateLimiting("interviews-write")]
+    [HttpPost("{interviewId:guid}/reschedule"), EnableRateLimiting("interviews-write"), RequestSizeLimit(MaxBodyBytes), BodyLimit(MaxBodyBytes)]
     public async Task<IActionResult> Reschedule(Guid orgId, Guid jobId, Guid applicationId, Guid interviewId, [FromBody] InterviewRequest? request, CancellationToken ct)
     {
         try
@@ -111,6 +114,10 @@ public sealed class InterviewsController(ApplicationDbContext db, TimeProvider c
         var actor = this.UserId();
         return Db.Applications.AsNoTracking().AnyAsync(a => a.JobId == jobId && a.CandidateUserId == actor && a.Id != applicationId, ct);
     }
+
+    private static InterviewView ToView(Interview i, IReadOnlyList<ParticipantView> participants) =>
+        new(i.Id, i.ApplicationId, i.StartsAt, i.EndsAt, i.DurationMinutes, i.Mode.ToString(), i.ShowsLogistics ? i.Location : null,
+            i.ShowsLogistics ? i.MeetingUrl : null, i.Status.ToString(), i.Version, i.CreatedAt, participants);
 
     private async Task<InterviewView> ViewAsync(Interview i, CancellationToken ct)
     {
