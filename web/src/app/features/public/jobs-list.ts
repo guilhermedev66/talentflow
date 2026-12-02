@@ -15,6 +15,15 @@ import { AlertComponent } from '../../shared/ui/alert';
     <form class="tf-row" (ngSubmit)="search()" role="search">
       <label for="q">{{ 'jobs.query' | t }}</label>
       <input id="q" type="search" maxlength="100" [formControl]="q" />
+      <label for="location">{{ 'jobs.location' | t }}</label>
+      <input id="location" type="search" maxlength="100" [formControl]="location" />
+      <label for="workMode">{{ 'jobs.workMode' | t }}</label>
+      <select id="workMode" [formControl]="workMode">
+        <option value="">{{ 'jobs.workMode.any' | t }}</option>
+        <option value="Remote">{{ 'jobs.workMode.Remote' | t }}</option>
+        <option value="Hybrid">{{ 'jobs.workMode.Hybrid' | t }}</option>
+        <option value="OnSite">{{ 'jobs.workMode.OnSite' | t }}</option>
+      </select>
       <button type="submit">{{ 'common.search' | t }}</button>
     </form>
 
@@ -48,6 +57,8 @@ import { AlertComponent } from '../../shared/ui/alert';
 export class JobsListPage {
   private readonly api = inject(PublicJobsApi);
   protected readonly q = new FormControl('', { nonNullable: true });
+  protected readonly location = new FormControl('', { nonNullable: true });
+  protected readonly workMode = new FormControl('', { nonNullable: true });
   protected readonly data = signal<PublicJobPage | null>(null);
   protected readonly loading = signal(false);
   protected readonly error = signal<string | null>(null);
@@ -63,7 +74,8 @@ export class JobsListPage {
   protected go(page: number): void {
     this.loading.set(true);
     this.error.set(null);
-    this.api.list({ page, q: this.q.value.trim() }).subscribe({
+    this.api
+      .list({ page, q: this.q.value.trim(), location: this.location.value.trim(), workMode: this.workMode.value }).subscribe({
       next: (result) => {
         this.data.set(result);
         this.loading.set(false);

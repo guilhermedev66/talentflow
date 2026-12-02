@@ -3,6 +3,7 @@ import { Component, inject, signal } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { AdminInvitationsApi } from '../../api/admin-invitations.api';
 import { AuthService } from '../../core/auth/auth.service';
+import { OrgContext } from '../../core/auth/org-context';
 import { TranslatePipe } from '../../core/i18n/i18n';
 import { isPlausibleInviteToken } from './admin-page-support';
 
@@ -20,7 +21,7 @@ import { isPlausibleInviteToken } from './admin-page-support';
     @if (!loading() && !success() && authenticated() && hasToken()) { <button type="button" (click)="accept()">{{ 'admin.inviteAccept.accept' | t }}</button> }
   </main>`, styles: `.admin-page { max-width:50rem; margin:0 auto; padding:var(--space-6); color:var(--color-text); }` })
 export class AcceptInvitePage {
-  private readonly api = inject(AdminInvitationsApi); private readonly auth = inject(AuthService); private readonly fb = inject(FormBuilder).nonNullable;
+  private readonly api = inject(AdminInvitationsApi); private readonly auth = inject(AuthService); private readonly fb = inject(FormBuilder).nonNullable; private readonly orgContext = inject(OrgContext);
   readonly authenticated = this.auth.isAuthenticated; readonly loading = signal(false); readonly error = signal(false); readonly success = signal(false); readonly hasToken = signal(false);
   readonly loginForm = this.fb.group({ email: ['', [Validators.required, Validators.email]], password: ['', Validators.required] });
   private token = '';
@@ -35,11 +36,12 @@ export class AcceptInvitePage {
   loginAndAccept(): void {
     this.loginForm.markAllAsTouched(); if (this.loginForm.invalid || !this.token) return;
     this.loading.set(true); this.error.set(false);
-    this.auth.login(this.loginForm.controls.email.value, this.loginForm.controls.password.value).subscribe({ next: () => { this.loading.set(false); this.accept(); }, error: () => { this.loading.set(false); this.error.set(true); } });
+    const { email, password } = this.loginForm.getRawValue(); this.loginForm.controls.password.reset('');
+    this.auth.login(email, password).subscribe({ next: () => { this.loading.set(false); this.accept(); }, error: () => { this.loading.set(false); this.error.set(true); } });
   }
   accept(): void {
     if (!this.authenticated() || !this.token || this.loading()) return;
     const bodyToken = this.token; this.token = ''; this.hasToken.set(false); this.loading.set(true); this.error.set(false);
-    this.api.accept(bodyToken).subscribe({ next: () => { this.loading.set(false); this.success.set(true); }, error: () => { this.loading.set(false); this.error.set(true); } });
+    this.api.accept(bodyToken).subscribe({ next: () => { this.orgContext.reset(); this.loading.set(false); this.success.set(true); }, error: () => { this.loading.set(false); this.error.set(true); } });
   }
 }

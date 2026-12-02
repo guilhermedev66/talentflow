@@ -73,7 +73,7 @@ export const PT_BR_ADMIN = {
   'admin.audit.at': 'Data e hora',
   'admin.audit.next': 'Proxima pagina',
   'admin.error.unauthorized': 'Sua sessao expirou. Entre novamente.',
-  'admin.error.notFound': 'Recurso indisponivel ou sem permissao.',
+  'admin.error.notFound': 'Recurso indisponível ou sem permissão.',
   'admin.error.conflict': 'A operacao entrou em conflito com o estado atual.',
   'admin.error.rateLimited': 'Muitas tentativas. Aguarde {seconds}s e tente novamente.',
   'admin.error.rateLimitedGeneric': 'Muitas tentativas. Aguarde um momento e tente novamente.',

@@ -3,11 +3,12 @@ import { RouterLink } from '@angular/router';
 import { AuthApi } from '../../api/auth.api';
 import { TranslatePipe } from '../../core/i18n/i18n';
 import { AlertComponent } from '../../shared/ui/alert';
+import { ResendConfirmationComponent } from './resend-confirmation';
 
 /** O token chega no FRAGMENT (#token=...): nao vai a logs de servidor nem Referer. Vai ao backend no corpo JSON. */
 @Component({
   selector: 'tf-confirm-email',
-  imports: [RouterLink, TranslatePipe, AlertComponent],
+  imports: [RouterLink, TranslatePipe, AlertComponent, ResendConfirmationComponent],
   template: `
     <h1>{{ 'auth.confirm.title' | t }}</h1>
     @switch (state()) {
@@ -16,7 +17,10 @@ import { AlertComponent } from '../../shared/ui/alert';
         <tf-alert kind="info">{{ 'auth.confirm.ok' | t }}</tf-alert>
         <a routerLink="/entrar">{{ 'nav.login' | t }}</a>
       }
-      @default { <tf-alert>{{ 'auth.confirm.fail' | t }}</tf-alert> }
+      @default {
+        <tf-alert>{{ 'auth.confirm.fail' | t }}</tf-alert>
+        <tf-resend-confirmation />
+      }
     }
   `,
 })

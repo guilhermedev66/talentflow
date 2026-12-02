@@ -7,10 +7,11 @@ import { TranslatePipe } from '../../core/i18n/i18n';
 import { emailValidators, passwordValidators } from '../../shared/validators';
 import { AlertComponent } from '../../shared/ui/alert';
 import { FieldComponent } from '../../shared/ui/field';
+import { FocusInvalidDirective } from '../../shared/ui/focus-invalid';
 
 @Component({
   selector: 'tf-register',
-  imports: [ReactiveFormsModule, TranslatePipe, AlertComponent, FieldComponent],
+  imports: [ReactiveFormsModule, TranslatePipe, AlertComponent, FieldComponent, FocusInvalidDirective],
   template: `
     <h1>{{ 'auth.register.title' | t }}</h1>
     @if (done()) {
@@ -19,7 +20,7 @@ import { FieldComponent } from '../../shared/ui/field';
       @if (error(); as message) {
         <tf-alert>{{ message }}</tf-alert>
       }
-      <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+      <form [formGroup]="form" (ngSubmit)="submit()" tfFocusInvalid novalidate>
         <tf-field [label]="'auth.displayName' | t" [control]="form.controls.displayName" forId="name"
           [serverErrors]="server()['displayName'] ?? []">
           <input id="name" autocomplete="name" formControlName="displayName" />

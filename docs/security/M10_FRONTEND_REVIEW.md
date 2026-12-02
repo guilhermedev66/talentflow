@@ -212,3 +212,27 @@ Comando para validação no host:
 ```bash
 cd web && npm test -- --watch=false
 ```
+
+---
+
+## Reverificação final
+
+- **Commit analisado:** `18f298d` (diff `e65e489..18f298d`, com foco nas correções de `6230bcd..18f298d` em `web/`, `docs/M10_SPEC.md` e `docs/SECURITY.md`).
+- **Veredito:** **PASS — 0 BLOCKER / 0 IMPORTANT** (O1 também foi fechado; O2–O7 permanecem como hardening opcional de M11).
+
+### Verificação item a item (F1–F6)
+
+| ID | Severidade original | Status | Evidência verificada no código (`18f298d`) |
+|---|---|---|---|
+| **F1** | BLOCKER | **FECHADO** | `canActivate: [authGuard]` removido de `/aceitar-convite` em `web/src/app/app.routes.ts:14` (o componente `AcceptInvitePage` já lê `#token=`, apaga imediatamente o fragment via `history.replaceState` e exibe login embutido se anônimo). `authGuard` agora remove `#fragment` antes de montar `?retorno=` (`web/src/app/core/auth/guards.ts:10`: `state.url.split('#')[0]`). `LoginPage.safeReturnUrl()` (`web/src/app/features/auth/login.ts:63-70`) também fecha **O1**, rejeitando `//`, `\`, caracteres de controle, `#` e loops em `/entrar`. |
+| **F2** | BLOCKER | **FECHADO** | `TokenStore` (`web/src/app/core/auth/token-store.ts:10-24`) mantém o refresh token exclusivamente em campo privado em memória (`private refreshToken: string | null = null`). Varredura global em `web/src/` (excluindo `*.spec.ts`) confirma **zero** usos de `localStorage`, `sessionStorage`, `indexedDB`, `document.cookie`, `caches` ou logging de tokens (`console.error` existe apenas no bootstrap em `web/src/main.ts:6`). `docs/M10_SPEC.md:57-60` e `docs/SECURITY.md:272-275` documentam a decisão vinculante (Opção A) e a evolução futura para cookie `HttpOnly`. |
+| **F3** | IMPORTANT | **FECHADO** | `AuthService` injeta `OrgContext` (`web/src/app/core/auth/auth.service.ts:20`), executa `this.orgContext.reset()` em `clearSession()` (`:134` — cobrindo `logout`, `logoutAll`, falha de `refresh`, ausência de refresh token e falha de `restore`) e também em `login()` sempre que `this.user()?.id !== result.user?.id` (`:55`). `App.logout()` (`web/src/app/app.ts:34-36`) delega integralmente ao `AuthService`. |
+| **F4** | IMPORTANT | **FECHADO** | `SKIP_AUTH_RETRY` criado em `web/src/app/core/http/http-tokens.ts:13`, checado em `authInterceptor` (`web/src/app/core/http/http-interceptors.ts:63`) para bloquear `refresh()`/reenvio em `401`, e aplicado em `CandidateProfileApi.exportData()` e `requestDeletion()` (`web/src/app/api/candidate-profile.api.ts:71-80`). `PrivacyPage.fail()` (`web/src/app/features/candidate/engagement.pages.ts:397`) agora executa `this.clearPassword()` também em erro. |
+| **F5** | IMPORTANT | **FECHADO** | `AuthService.restore()` (`web/src/app/core/auth/auth.service.ts:43`) chama `this.refresh({ redirectOnFailure: false })`, e `refresh()` (`:63-80`) só navega para `/entrar?motivo=sessao-expirada` quando `redirect === true`. Falha no bootstrap cai silenciosamente em anônimo sem interromper rotas públicas nem links de e-mail. |
+| **F6** | IMPORTANT | **FECHADO** | `AuthService.logout()` e `AuthService.logoutAll()` (`web/src/app/core/auth/auth.service.ts:88-113`) capturam `accessToken`/`refreshToken`, limpam memória e `OrgContext` imediatamente via `clearSession()`, navegam para `/` e enviam `POST /api/auth/logout` ou `POST /api/auth/logout-all` com `SKIP_AUTH: true` e header `Authorization: Bearer <accessToken>` explícito (sem disparar `refresh()` nem retry). Ação `Sair de todos os dispositivos` exposta no cabeçalho (`web/src/app/app.ts:21, 38-40`, `web/src/app/core/i18n/pt-br.ts:12`). |
+
+### Verificação de regressões e integridade dos testes
+- **Regressões:** nenhuma regressão identificada em fluxos de redirecionamento (sem loops em `/entrar` ou `/`), guards (`authGuard`, `candidateGuard`, `orgGuard` preservados; `/aceitar-convite` mantém controle de sessão no componente e autorização real no servidor) ou mensagens de erro (sem exposição de stack/detalhe cru).
+- **Integridade dos testes (`git diff --stat 6230bcd..18f298d -- 'web/src/**/*.spec.ts'`):** nenhum teste existente foi modificado ou afrouxado; os 4 arquivos `m10-review-*.spec.ts` foram incorporados exatamente como escritos na revisão original, preservando todas as asserções de F1–F6.
+- **Pendências remanescentes:** **0 BLOCKER, 0 IMPORTANT**. Apenas itens `OPTIONAL` (**O2–O7**) registrados para hardening de M11 (regras ESLint anti-XSS, secret scan do `dist/` no CI, `SKIP_AUTH` em `PublicJobsApi`, endurecimento de `safeHttpUrl` para `meetingUrl`, unificação 403/404 em `pt-br.ts`, limpeza da senha em `AcceptInvitePage` / invalidação pós-criação de org, e cabeçalhos CSP/`ngCspNonce` em deploy).
+

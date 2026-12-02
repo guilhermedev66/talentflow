@@ -1,3 +1,4 @@
+import { FocusInvalidDirective } from '../../../shared/ui/focus-invalid';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { CandidateProfileApi } from '../../../api/candidate-profile.api';
@@ -15,7 +16,7 @@ const PHONE_PATTERN = /^[0-9+\-().\s]*$/;
 
 @Component({
   selector: 'tf-profile-page',
-  imports: [ReactiveFormsModule, TranslatePipe, AlertComponent, FieldComponent, CollectionSectionComponent, ResumesSectionComponent],
+  imports: [ReactiveFormsModule, TranslatePipe, AlertComponent, FieldComponent, CollectionSectionComponent, ResumesSectionComponent, FocusInvalidDirective],
   template: `
     <h1>{{ 'candidate.profile.title' | t }}</h1>
     @if (loading()) {
@@ -35,7 +36,7 @@ const PHONE_PATTERN = /^[0-9+\-().\s]*$/;
       @if (!exists()) {
         <p>{{ 'candidate.profile.create_hint' | t }}</p>
       }
-      <form [formGroup]="form" (ngSubmit)="save()" novalidate>
+      <form [formGroup]="form" (ngSubmit)="save()" tfFocusInvalid novalidate>
         <tf-field [label]="'candidate.profile.fullName' | t" [control]="form.controls.fullName" forId="p-fullName" [serverErrors]="server()['fullName'] ?? []">
           <input id="p-fullName" formControlName="fullName" maxlength="200" autocomplete="name" />
         </tf-field>

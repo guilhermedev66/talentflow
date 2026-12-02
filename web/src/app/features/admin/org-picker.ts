@@ -4,6 +4,7 @@ import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router } from '@angular/router';
 import { Organization } from '../../api/models';
 import { AdminOrganizationsApi } from '../../api/admin-organizations.api';
+import { OrgContext } from '../../core/auth/org-context';
 import { TranslatePipe } from '../../core/i18n/i18n';
 import { ApiError } from '../../core/http/api-error';
 import { adminErrorMessage, adminText } from './admin-page-support';
@@ -47,6 +48,7 @@ export class OrgPickerPage {
   private readonly api = inject(AdminOrganizationsApi);
   private readonly fb = inject(FormBuilder).nonNullable;
   private readonly router = inject(Router);
+  private readonly orgContext = inject(OrgContext);
   readonly organizations = signal<Organization[]>([]);
   readonly loading = signal(true);
   readonly saving = signal(false);
@@ -70,7 +72,7 @@ export class OrgPickerPage {
     this.form.markAllAsTouched(); if (this.form.invalid || this.saving()) return;
     const value = this.form.getRawValue(); this.saving.set(true); this.error.set(''); this.success.set('');
     this.api.create({ name: value.name.trim(), slug: value.slug.trim().toLowerCase() }).subscribe({
-      next: org => { this.organizations.update(rows => [...rows, org]); this.form.reset(); this.success.set(adminText('admin.org.createSuccess')); this.saving.set(false); },
+      next: org => { this.orgContext.reset(); this.organizations.update(rows => [...rows, org]); this.form.reset(); this.success.set(adminText('admin.org.createSuccess')); this.saving.set(false); },
       error: e => {
         const msg = adminErrorMessage(e, this.messages);
         const organizationCap = e instanceof ApiError && e.status === 429 && e.title === 'Organization creation limit reached.';

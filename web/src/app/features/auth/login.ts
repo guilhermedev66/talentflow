@@ -7,10 +7,11 @@ import { TranslatePipe, t } from '../../core/i18n/i18n';
 import { emailValidators } from '../../shared/validators';
 import { AlertComponent } from '../../shared/ui/alert';
 import { FieldComponent } from '../../shared/ui/field';
+import { FocusInvalidDirective } from '../../shared/ui/focus-invalid';
 
 @Component({
   selector: 'tf-login',
-  imports: [ReactiveFormsModule, RouterLink, TranslatePipe, AlertComponent, FieldComponent],
+  imports: [ReactiveFormsModule, RouterLink, TranslatePipe, AlertComponent, FieldComponent, FocusInvalidDirective],
   template: `
     <h1>{{ 'auth.login.title' | t }}</h1>
     @if (expired) {
@@ -19,7 +20,7 @@ import { FieldComponent } from '../../shared/ui/field';
     @if (error(); as message) {
       <tf-alert>{{ message }}</tf-alert>
     }
-    <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+    <form [formGroup]="form" (ngSubmit)="submit()" tfFocusInvalid novalidate>
       <tf-field [label]="'auth.email' | t" [control]="form.controls.email" forId="email">
         <input id="email" type="email" autocomplete="username" formControlName="email" />
       </tf-field>
@@ -29,6 +30,7 @@ import { FieldComponent } from '../../shared/ui/field';
       <button type="submit" [disabled]="busy()">{{ 'auth.login.submit' | t }}</button>
     </form>
     <p><a routerLink="/cadastro">{{ 'nav.register' | t }}</a></p>
+    <p><a routerLink="/reenviar-confirmacao">{{ 'auth.resend.link' | t }}</a></p>
   `,
 })
 export class LoginPage {

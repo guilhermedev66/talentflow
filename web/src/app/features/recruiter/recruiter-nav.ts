@@ -7,26 +7,17 @@ import { TranslatePipe } from '../../core/i18n/i18n';
   selector: 'tf-recruiter-nav',
   imports: [RouterLink, RouterLinkActive, TranslatePipe],
   template: `
-    <nav class="tf-rec-nav" [attr.aria-label]="'recruiter.nav.aria' | t">
-      <a [routerLink]="['/org', orgId(), 'vagas']" routerLinkActive="tf-rec-nav--active">
-        {{ 'recruiter.nav.jobs' | t }}
-      </a>
-      <a [routerLink]="['/org', orgId(), 'questionarios']" routerLinkActive="tf-rec-nav--active">
-        {{ 'recruiter.nav.questionnaires' | t }}
-      </a>
-      <a [routerLink]="['/org', orgId(), 'entrevistas']" routerLinkActive="tf-rec-nav--active">
-        {{ 'recruiter.nav.interviews' | t }}
-      </a>
-      @if (jobId(); as jid) {
-        <span class="tf-rec-nav__sep" aria-hidden="true">|</span>
+    <!-- Links gerais ficam no OrgShell (navegacao unica); aqui so os da vaga selecionada. -->
+    @if (jobId(); as jid) {
+      <nav class="tf-rec-nav" [attr.aria-label]="'recruiter.nav.aria' | t">
         <a [routerLink]="['/org', orgId(), 'vagas', jid, 'pipeline']" routerLinkActive="tf-rec-nav--active">
           {{ 'recruiter.nav.pipeline' | t }}
         </a>
         <a [routerLink]="['/org', orgId(), 'vagas', jid, 'etapas']" routerLinkActive="tf-rec-nav--active">
           {{ 'recruiter.nav.stages' | t }}
         </a>
-      }
-    </nav>
+      </nav>
+    }
   `,
   styles: `
     .tf-rec-nav {

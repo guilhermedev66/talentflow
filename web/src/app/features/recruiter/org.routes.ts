@@ -11,6 +11,7 @@ export const ORG_ROUTES: Routes = [
   {
     path: ':orgId',
     canActivate: [orgGuard],
+    loadComponent: () => import('./org-shell').then((m) => m.OrgShell),
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'vagas' },
       { path: '', loadChildren: () => import('./recruiter.routes').then((m) => m.RECRUITER_ROUTES) },

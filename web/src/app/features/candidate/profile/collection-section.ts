@@ -1,3 +1,4 @@
+import { FocusInvalidDirective } from '../../../shared/ui/focus-invalid';
 import { Component, OnInit, inject, input, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, ValidatorFn, Validators } from '@angular/forms';
 import { CandidateProfileApi, CollectionItem } from '../../../api/candidate-profile.api';
@@ -12,7 +13,7 @@ let uid = 0;
 /** Secao generica (formacao, experiencia, certificacoes, skills, idiomas, links) dirigida por `CollectionDef`. */
 @Component({
   selector: 'tf-collection-section',
-  imports: [ReactiveFormsModule, TranslatePipe, AlertComponent, FieldComponent],
+  imports: [ReactiveFormsModule, TranslatePipe, AlertComponent, FieldComponent, FocusInvalidDirective],
   template: `
     <section [attr.aria-labelledby]="uid + '-h'">
       <h2 [id]="uid + '-h'">{{ def().title | t }} ({{ items().length }}/{{ def().max }})</h2>
@@ -42,7 +43,7 @@ let uid = 0;
           }
         </ul>
         @if (items().length < def().max || editingId()) {
-          <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+          <form [formGroup]="form" (ngSubmit)="submit()" tfFocusInvalid novalidate>
             @for (f of def().fields; track f.key) {
               <tf-field [label]="f.label | t" [control]="form.controls[f.key]" [forId]="uid + '-' + f.key" [serverErrors]="server()[f.key] ?? []">
                 @switch (f.type) {
