@@ -1,4 +1,23 @@
 services:
+  # Disposable E2E database. Start only through scripts/e2e/run.sh.
+  db-e2e:
+    image: postgres:17-alpine
+    profiles: ["e2e"]
+    environment:
+      POSTGRES_DB: talentflow_e2e
+      POSTGRES_USER: talentflow_e2e
+      POSTGRES_PASSWORD: ${E2E_POSTGRES_PASSWORD:?run scripts/e2e/run.sh to generate a disposable password}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports: ["127.0.0.1:55432:5432"]
+    tmpfs:
+      - /var/lib/postgresql/data:rw,noexec,nosuid,size=512m
+    networks: [e2e-database]
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
   db:
     image: postgres:17-alpine
     environment:
@@ -67,3 +86,4 @@ networks:
   database:
     internal: true
   scanner:
+  e2e-database:
