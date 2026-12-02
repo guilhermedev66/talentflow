@@ -41,12 +41,13 @@ public sealed class RetentionPurger(ApplicationDbContext db, RetentionMaintenanc
             }
             try { await storage.DeleteAsync(claimed.StorageKey, ct); }
             catch (Exception e) { logger.LogWarning("Resume purge {ResumeId} failed with {ErrorCode}.", claimed.Id, e is StorageException se ? se.Code : "storage_io_error"); continue; }
+            bool purged;
             await using (var tx = await db.Database.BeginTransactionAsync(ct))
             {
-                if (!await retention.HasAnyApplicationReferenceAsync(claimed.Id, ct))
-                    await retention.CompleteResumePurgeAsync(claimed.Id, ct);
+                purged = await retention.CompleteResumePurgeAsync(claimed.Id, ct);
                 await tx.CommitAsync(ct);
             }
+            if (!purged) continue;
             db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), null, null, "retention.resume.purged", "ResumeFile", claimed.Id.ToString(), null));
             await db.SaveChangesAsync(ct);
             removed++;

@@ -166,7 +166,7 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
         }
         catch (StorageException)
         {
-            db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "storage.key_or_format_error", "ResumeFile", resume.Id.ToString(), null));
+            db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), null, "storage.key_or_format_error", "ResumeFile", resume.Id.ToString(), null));
             try { await db.SaveChangesAsync(ct); }
             catch (DbUpdateException) { return Problem(statusCode: StatusCodes.Status500InternalServerError, title: "The request could not be completed."); }
             return NotAvailable();

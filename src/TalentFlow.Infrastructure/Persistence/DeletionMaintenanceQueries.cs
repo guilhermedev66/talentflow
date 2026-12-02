@@ -38,6 +38,24 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
             .Select(x => new DeletionClaim(x.Id, x.UserId, x.AttemptCount)).ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<DeletionClaim>> FailExpiredPoisonPillsAsync(DateTimeOffset now, int batch, int maxAttempts, CancellationToken ct)
+    {
+        var ids = await db.Database.SqlQuery<Guid>($"""
+            WITH due AS (
+                SELECT "Id" FROM "DataRequests"
+                WHERE "Type"='Deletion' AND "Status"='Executing' AND "AttemptCount">={maxAttempts}
+                  AND "LockedUntil" IS NOT NULL AND "LockedUntil" < {now}
+                ORDER BY "LockedUntil", "Id" LIMIT {batch} FOR UPDATE SKIP LOCKED
+            )
+            UPDATE "DataRequests" r SET "Status"='Failed', "LockedUntil"=NULL, "NextAttemptAt"=NULL,
+                "Checkpoint"='failed_max_attempts', "LastErrorCode"=COALESCE(r."LastErrorCode", 'unexpected_error')
+            FROM due WHERE r."Id"=due."Id" RETURNING r."Id" AS "Value"
+            """).ToListAsync(ct);
+        if (ids.Count == 0) return [];
+        return await db.DataRequests.AsNoTracking().Where(r => ids.Contains(r.Id))
+            .Select(r => new DeletionClaim(r.Id, r.UserId, r.AttemptCount)).ToListAsync(ct);
+    }
+
     public Task<string?> GetNormalizedEmailAsync(Guid userId, CancellationToken ct) =>
         db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.NormalizedEmail).SingleOrDefaultAsync(ct);
 
@@ -63,8 +81,11 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
             .Distinct().OrderBy(x => x).ToListAsync(ct);
 
     public async Task<bool> HasOtherActiveAdminAsync(Guid orgId, Guid excludedUserId, CancellationToken ct) =>
-        await db.Memberships.IgnoreQueryFilters().AnyAsync(m => m.OrganizationId == orgId && m.UserId != excludedUserId
-            && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin, ct);
+        await (from m in db.Memberships.IgnoreQueryFilters()
+               join u in db.Users on m.UserId equals u.Id
+               where m.OrganizationId == orgId && m.UserId != excludedUserId && m.RemovedAt == null
+                     && m.Role == OrganizationRole.OrganizationAdmin && u.IsActive
+               select m.Id).AnyAsync(ct);
 
     public Task<bool> IsActiveAdminMemberAsync(Guid orgId, Guid userId, CancellationToken ct) =>
         db.Memberships.IgnoreQueryFilters().AnyAsync(m => m.OrganizationId == orgId && m.UserId == userId
@@ -82,13 +103,19 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
 
     public async Task DisableParticipantSlotsAsync(Guid userId, DateTimeOffset now, CancellationToken ct)
     {
-        var leadInterviewIds = db.InterviewParticipants.IgnoreQueryFilters().Where(p => p.UserId == userId && p.Role == ParticipantRole.Lead)
-            .Select(p => p.InterviewId);
+        var leadInterviewIds = await db.Interviews.IgnoreQueryFilters()
+            .Where(i => (i.Status == InterviewStatus.Proposed || i.Status == InterviewStatus.Confirmed)
+                && db.InterviewParticipants.IgnoreQueryFilters().Any(p => p.InterviewId == i.Id && p.UserId == userId && p.Role == ParticipantRole.Lead))
+            .Select(i => i.Id).ToListAsync(ct);
         await db.Interviews.IgnoreQueryFilters().Where(i => leadInterviewIds.Contains(i.Id)
                 && (i.Status == InterviewStatus.Proposed || i.Status == InterviewStatus.Confirmed))
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.Status, InterviewStatus.Cancelled).SetProperty(i => i.CancelledAt, now)
                 .SetProperty(i => i.UpdatedAt, now), ct);
-        await db.InterviewSlots.IgnoreQueryFilters().Where(s => s.UserId == userId && s.IsActive)
+        var cancelledInterviewIds = await db.Interviews.IgnoreQueryFilters()
+            .Where(i => leadInterviewIds.Contains(i.Id) && i.Status == InterviewStatus.Cancelled)
+            .Select(i => i.Id).ToListAsync(ct);
+        await db.InterviewSlots.IgnoreQueryFilters().Where(s => s.IsActive
+                && (s.UserId == userId || cancelledInterviewIds.Contains(s.InterviewId)))
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsActive, false), ct);
     }
 
@@ -136,11 +163,11 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
         await db.AssessmentAnswers.IgnoreQueryFilters().Where(a => openAssignmentIds.Contains(a.AssignmentId)).ExecuteDeleteAsync(ct);
         await db.AssessmentAssignments.IgnoreQueryFilters().Where(a => openAssignmentIds.Contains(a.Id))
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AssignmentStatus.Cancelled).SetProperty(a => a.CancelledAt, now), ct);
-        await db.InterviewSlots.IgnoreQueryFilters().Where(s => s.OrganizationId == orgId && s.IsActive)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsActive, false), ct);
         await db.Interviews.IgnoreQueryFilters().Where(i => i.OrganizationId == orgId &&
                 (i.Status == InterviewStatus.Proposed || i.Status == InterviewStatus.Confirmed))
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.Status, InterviewStatus.Cancelled).SetProperty(i => i.CancelledAt, now).SetProperty(i => i.UpdatedAt, now), ct);
+        await db.InterviewSlots.IgnoreQueryFilters().Where(s => s.OrganizationId == orgId && s.IsActive)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsActive, false), ct);
         await db.OrganizationInvitations.IgnoreQueryFilters().Where(i => i.OrganizationId == orgId && i.Status == InvitationStatus.Pending)
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.Status, InvitationStatus.Revoked).SetProperty(i => i.RevokedAt, now)
                 .SetProperty(i => i.RevokedByUserId, actorId), ct);

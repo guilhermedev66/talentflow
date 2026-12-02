@@ -96,7 +96,10 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
         var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == orgId && m.RemovedAt == null, ct);
         if (target is null) return NotFound();
         if (target.Role == OrganizationRole.OrganizationAdmin && role != OrganizationRole.OrganizationAdmin &&
-            await db.Memberships.CountAsync(m => m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin, ct) <= 1)
+            await (from m in db.Memberships
+                   join u in db.Users on m.UserId equals u.Id
+                   where m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin && u.IsActive
+                   select m.Id).CountAsync(ct) <= 1)
             return Problem(statusCode: 409, title: "The last organization admin cannot be demoted.");
         target.ChangeRole(role);
         db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "admin.member.role_changed", "Membership", target.Id.ToString(), Ip()));
@@ -114,7 +117,10 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
         var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == orgId && m.RemovedAt == null, ct);
         if (target is null) return NotFound();
         if (target.Role == OrganizationRole.OrganizationAdmin &&
-            await db.Memberships.CountAsync(m => m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin, ct) <= 1)
+            await (from m in db.Memberships
+                   join u in db.Users on m.UserId equals u.Id
+                   where m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin && u.IsActive
+                   select m.Id).CountAsync(ct) <= 1)
             return Problem(statusCode: 409, title: "The last organization admin cannot be removed.");
         target.Remove(time.GetUtcNow());
         db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "admin.member.deactivated", "Membership", target.Id.ToString(), Ip()));

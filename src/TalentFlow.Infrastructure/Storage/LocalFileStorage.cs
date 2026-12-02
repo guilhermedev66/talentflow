@@ -71,6 +71,7 @@ public sealed class LocalFileStorage : IFileStorage
         catch (StorageException) { TryDeleteTemp(temp); throw; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException)
         { TryDeleteTemp(temp); throw new StorageException("storage_io_error", e); }
+        catch { TryDeleteTemp(temp); throw; }
     }
 
     public async Task<Stream?> OpenReadAsync(Guid key, CancellationToken ct)

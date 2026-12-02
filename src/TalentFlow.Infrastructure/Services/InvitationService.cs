@@ -97,7 +97,7 @@ public sealed class InvitationAcceptService(ApplicationDbContext db, ICurrentTen
         // enumerates memberships, or it observes the already inactive account and cannot create a new membership.
         var user = await db.Users.FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\"={userId} FOR SHARE")
             .AsNoTracking().FirstOrDefaultAsync(ct);
-        if (user is null || user.NormalizedEmail != invitation.NormalizedEmail) return false;          // no EmailConfirmed in M1-M6: residual risk in SECURITY.md
+        if (user is null || !user.IsActive || user.NormalizedEmail != invitation.NormalizedEmail) return false; // no EmailConfirmed in M1-M6: residual risk in SECURITY.md
         tenant.OrganizationId = invitation.OrganizationId;
         if (await db.Memberships.AnyAsync(m => m.UserId == userId && m.OrganizationId == invitation.OrganizationId && m.RemovedAt == null, ct)) return false;
 

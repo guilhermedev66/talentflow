@@ -21,6 +21,18 @@ public sealed class DeletionExecutor(ApplicationDbContext db, DeletionMaintenanc
     public async Task<int> RunOnceAsync(CancellationToken ct)
     {
         var now = time.GetUtcNow();
+        IReadOnlyList<DeletionClaim> poisonPills;
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            poisonPills = await queries.FailExpiredPoisonPillsAsync(now, BatchSize, MaxAttempts, ct);
+            foreach (var poison in poisonPills)
+                db.AuditEvents.Add(new AuditEvent(now, poison.UserId, null, "candidate.deletion.execution_failed", "DataRequest", poison.RequestId.ToString(), null));
+            if (poisonPills.Count > 0) await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        foreach (var poison in poisonPills)
+            logger.LogCritical("Deletion request {RequestId} exhausted its retry limit with an expired lease.", poison.RequestId);
+
         var claims = await queries.ClaimAsync(now, now + Lease, BatchSize, MaxAttempts, ct);
         foreach (var claim in claims) await ExecuteAsync(claim, ct);
         return claims.Count;
@@ -96,7 +108,7 @@ public sealed class DeletionExecutor(ApplicationDbContext db, DeletionMaintenanc
                 {
                     await using (var tx = await db.Database.BeginTransactionAsync(ct))
                     {
-                        await queries.ClaimResumeForDeletionAsync(resume.Id, now + Lease, ct);
+                    await queries.ClaimResumeForDeletionAsync(resume.Id, time.GetUtcNow() + Lease, ct);
                         await tx.CommitAsync(ct);
                     }
                     await storage.DeleteAsync(resume.StorageKey, ct);

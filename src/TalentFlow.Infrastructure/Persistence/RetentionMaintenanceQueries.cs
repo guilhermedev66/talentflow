@@ -153,10 +153,11 @@ public sealed class RetentionMaintenanceQueries(ApplicationDbContext db)
         return new PurgeResume(resume.Id, resume.CandidateProfileId, resume.StorageKey, lease);
     }
 
-    public async Task CompleteResumePurgeAsync(Guid id, CancellationToken ct)
+    public async Task<bool> CompleteResumePurgeAsync(Guid id, CancellationToken ct)
     {
-        if (await db.Applications.IgnoreQueryFilters().AnyAsync(a => a.ResumeFileId == id, ct)) return;
-        await db.ResumeFiles.IgnoreQueryFilters().Where(r => r.Id == id && r.PurgeStatus == ResumePurgeStatus.PurgePending).ExecuteDeleteAsync(ct);
+        if (await db.Applications.IgnoreQueryFilters().AnyAsync(a => a.ResumeFileId == id, ct)) return false;
+        return await db.ResumeFiles.IgnoreQueryFilters().Where(r => r.Id == id && r.PurgeStatus == ResumePurgeStatus.PurgePending)
+            .ExecuteDeleteAsync(ct) > 0;
     }
 
     public Task<bool> HasAnyApplicationReferenceAsync(Guid resumeId, CancellationToken ct) =>
