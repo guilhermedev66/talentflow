@@ -1,0 +1,55 @@
+/* ---------------------------------------------------------------------------------------------
+   Tokens de design (UNICA fonte de verdade visual). O Orca troca estes valores e os estilos
+   dos componentes finos em shared/ui; nenhuma pagina usa cor/espaco literal.
+   Contraste verificado: texto #1a1d21 sobre #fff = 16:1; primario #0b5cad sobre #fff = 6.6:1.
+   --------------------------------------------------------------------------------------------- */
+:root {
+  --color-text: #1a1d21;
+  --color-text-muted: #4a5260;
+  --color-bg: #ffffff;
+  --color-surface-alt: #f3f5f8;
+  --color-border: #c4cad4;
+  --color-primary: #0b5cad;
+  --color-primary-contrast: #ffffff;
+  --color-danger: #a4161a;
+  --color-danger-bg: #fdecec;
+  --color-focus: #ffbf47;
+
+  --font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-size-base: 1rem;
+  --font-size-sm: 0.875rem;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --radius-md: 6px;
+  --content-width: 64rem;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; font-family: var(--font-family); font-size: var(--font-size-base); color: var(--color-text); background: var(--color-bg); line-height: 1.5; }
+main { max-width: var(--content-width); margin: 0 auto; padding: var(--space-6) var(--space-4); }
+h1 { font-size: 1.5rem; margin-top: 0; }
+a { color: var(--color-primary); }
+
+:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+
+input { display: block; width: 100%; max-width: 28rem; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); font: inherit; }
+button { font: inherit; padding: var(--space-2) var(--space-4); border: 1px solid var(--color-primary); border-radius: var(--radius-md); background: var(--color-primary); color: var(--color-primary-contrast); cursor: pointer; }
+button:disabled { opacity: 0.6; cursor: not-allowed; }
+button.tf-link { background: none; border: none; color: var(--color-primary); text-decoration: underline; padding: 0; }
+
+.tf-skip { position: absolute; left: -999px; top: 0; background: var(--color-bg); padding: var(--space-2); }
+.tf-skip:focus { left: var(--space-2); z-index: 10; }
+.tf-header { display: flex; justify-content: space-between; align-items: center; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface-alt); }
+.tf-header nav { display: flex; gap: var(--space-4); align-items: center; }
+.tf-brand { font-weight: 700; text-decoration: none; color: var(--color-text); }
+.tf-row { display: flex; gap: var(--space-2); align-items: center; margin-bottom: var(--space-4); flex-wrap: wrap; }
+.tf-row input { width: auto; flex: 1; }
+.tf-list { list-style: none; padding: 0; }
+.tf-list li { padding: var(--space-3) 0; border-bottom: 1px solid var(--color-border); display: flex; flex-direction: column; }
+.tf-prewrap { white-space: pre-wrap; }
+
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
