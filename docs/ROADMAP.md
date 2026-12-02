@@ -14,8 +14,8 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 | M7 Interviews, Notifications & Convites | IMPLEMENTADO (2026-12-02), gate de segurança PENDENTE (testes adversariais independentes + revisão de código) | conflito de horário por restrição GiST; outbox; convite com aceite explícito (POST /members removido) |
 | M8 Analytics & Admin | PASS com ressalvas (2026-12-02) | métricas só de dados reais; exclusão/anonimização; retenção; storage criptografado |
 | M9 Hardening | PASS com ressalvas (2026-12-02) | regressão, segurança, performance; CI; ClamAV real; backup/restore |
-| M10 Angular | EM ANDAMENTO (2026-12-02): portais implementados, E2E em curso | portais + E2E Playwright |
-| M11 Final gate + handoff | pendente | docs/FRONTEND_HANDOFF.md |
+| M10 Angular | PASS com ressalvas (2026-12-02) | portais + E2E Playwright |
+| M11 Final gate + handoff | EM ANDAMENTO (2026-12-02): FRONTEND_HANDOFF.md e M11_FINAL_GATE.md escritos; falta fechamento | docs/FRONTEND_HANDOFF.md |
 
 ## Evidência M0
 - `dotnet build`: 0 erros. `dotnet test`: Unit 1/1, Architecture 7/7, Integration 1/1 (Postgres 17 real via Testcontainers). PASS.
@@ -146,3 +146,14 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 - Testes ignorados documentados individualmente em `docs/TEST_SKIPS.md`.
 - NOT RUN (validação externa pendente de configuração): provedor SMTP real/DNS (SPF, DKIM, DMARC); KMS e object storage gerenciados; backend de rate limit distribuído (modo single-instance aceito e documentado em `OPERATIONS_M9.md`, com caminho de evolução); CIDRs reais de proxy; branch protection do GitHub; deploy.
 - Ressalvas abertas: OPTIONAL M9-CR-O1..O6; ADV-002/003 do M8 (risco aceito); e-mail pessoal do autor visível no histórico público (decisão do dono).
+
+
+## Evidência M10 (2026-12-02)
+- Fundação Angular 22 (standalone, signals, SCSS, ESLint) em `web/`: portais público, candidato, recrutador, admin/analytics com integração real à API. Spec `docs/M10_SPEC.md`.
+- Revisão de segurança independente do front (`docs/security/M10_FRONTEND_REVIEW.md`: 2 BLOCKER + 4 IMPORTANT) corrigida por TDD (4 specs `m10-review-*`); reverificação independente: PASS. Decisão vinculante: access e refresh token SOMENTE em memória (reautenticação no reload); cookie HttpOnly é evolução futura com mudança de backend.
+- Validação do orquestrador: Angular lint limpo, build ok, 69 testes unitários (vitest); `npm audit --omit=dev` 0 vulnerabilidades; E2E Playwright real 2/2 (anônimo/404/login e fluxo registro → e-mail Mailpit → confirmação → perfil → candidatura → mover no Kanban) com API compilada, Postgres efêmero e Mailpit (`./scripts/e2e/run.sh`, `docs/E2E.md`); suíte .NET 2x limpa (9 + 594 + 577).
+- Ressalvas abertas: E2E cobre 2 cenários (ampliar: admin, convites, avaliações, entrevistas, LGPD); E2E ainda não roda no CI; `window.confirm()` nativo e demais itens de UX no backlog do handoff (§8); OPTIONAL O3–O7 da revisão do front; reauth no reload até o cookie HttpOnly; sem teste manual em navegadores além do Chromium do Playwright.
+
+## Onde retomar (checkpoint 2026-12-02 ~15:35)
+1. M11 restante: revisar `docs/M11_FINAL_GATE.md` (Antigravity) item a item com evidência executável; rodar o "Production Security Smoke Test" local contra a API em configuração Staging (script novo) e registrar como NOT RUN contra produção; ampliar E2E (admin/convites/avaliações/entrevistas/LGPD) e levá-lo ao CI (job com dotnet + Docker); fechar OPTIONAL abertos (M9-CR-O1..O6, M10 O3–O7) ou aceitar formalmente; atualizar ROADMAP/MEMORY e declarar o handoff ao Orca. NÃO iniciar M12 nem deploy sem autorização.
+2. NOT RUN por dependência externa: provedor SMTP real + SPF/DKIM/DMARC, KMS/object storage gerenciado, backend de rate limit distribuído (hoje single-instance), branch protection, deploy e URLs reais.
