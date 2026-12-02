@@ -51,6 +51,12 @@ public sealed class ResumeScanService(IServiceScopeFactory scopes, IMalwareScann
             if (bytes is null) { await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct); Backoff(id, target.Attempts); continue; }   // missing/oversized: counts a failure
 
             var sha = Convert.ToHexString(SHA256.HashData(bytes));
+            if (bytes.Length != target.SizeBytes || !string.Equals(sha, target.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct);
+                Backoff(id, target.Attempts);
+                continue;
+            }
             switch (await scanner.ScanAsync(bytes, ct))
             {
                 case ScanOutcome.Clean: await queries.RecordScanAsync(id, false, sha, time.GetUtcNow(), ct); break;

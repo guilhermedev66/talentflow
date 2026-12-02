@@ -93,7 +93,10 @@ public sealed class InvitationAcceptService(ApplicationDbContext db, ICurrentTen
                 .AsNoTracking().FirstOrDefaultAsync(ct) is null) return false;
         var invitation = await queries.LockByTokenHashAsync(reference.Id, hash, ct);
         if (invitation is null || !invitation.IsUsable(now)) return false;
-        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId && u.IsActive, ct);
+        // Pair with the deletion kill-switch: after Organization -> User FOR SHARE, either acceptance commits before deletion
+        // enumerates memberships, or it observes the already inactive account and cannot create a new membership.
+        var user = await db.Users.FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\"={userId} FOR SHARE")
+            .AsNoTracking().FirstOrDefaultAsync(ct);
         if (user is null || user.NormalizedEmail != invitation.NormalizedEmail) return false;          // no EmailConfirmed in M1-M6: residual risk in SECURITY.md
         tenant.OrganizationId = invitation.OrganizationId;
         if (await db.Memberships.AnyAsync(m => m.UserId == userId && m.OrganizationId == invitation.OrganizationId && m.RemovedAt == null, ct)) return false;

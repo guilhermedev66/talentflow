@@ -167,7 +167,9 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
             var storedPath = Path.Combine(tempStorage, up3.StorageKey.ToString("N"));
             Assert.True(File.Exists(storedPath), $"Expected binary at {storedPath}");
             var tampered = MakeValidPdf("TAMPERED_PAYLOAD_AFTER_SCAN");
-            await File.WriteAllBytesAsync(storedPath, tampered);
+            var storage = factory.Services.GetRequiredService<IFileStorage>();
+            await storage.DeleteAsync(up3.StorageKey, CancellationToken.None);
+            await storage.SaveAsync(up3.StorageKey, tampered, CancellationToken.None);
 
             using (var dlTampered = await SendWithClientAsync(client, HttpMethod.Get,
                 $"/api/organizations/{job2.OrgId}/jobs/{job2.JobId}/applications/{app2Id}/resume", job2.Admin, orgHeader: job2.OrgId))
@@ -179,7 +181,8 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
             }
 
             // 7. Restore clean bytes, then expire RetainUntil -> 409 resume_not_available!
-            await File.WriteAllBytesAsync(storedPath, pdf3);
+            await storage.DeleteAsync(up3.StorageKey, CancellationToken.None);
+            await storage.SaveAsync(up3.StorageKey, pdf3, CancellationToken.None);
             await InDbAsync(db => db.Applications.IgnoreQueryFilters().Where(a => a.Id == app2Id)
                 .ExecuteUpdateAsync(s => s.SetProperty(a => a.RetainUntil, DateTimeOffset.UtcNow.AddMinutes(-1))));
 
@@ -216,6 +219,7 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                     builder.UseSetting("AllowedHosts", "localhost");
                     builder.UseSetting("Storage:Root", tempStorage);
                     builder.UseSetting("Scanner:Mode", "Skipped");
+                    ConfigureStorageEncryption(builder);
                 });
                 _ = factory.CreateClient();
             });
@@ -242,6 +246,7 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                         builder.UseSetting("AllowedHosts", "localhost");
                         builder.UseSetting("Storage:Root", tempStorage);
                         builder.UseSetting("Scanner:Mode", mode);
+                    ConfigureStorageEncryption(builder);
                         if (host is not null) builder.UseSetting("Scanner:ClamAv:Host", host);
                         if (port is not null) builder.UseSetting("Scanner:ClamAv:Port", port);
                     });
@@ -263,6 +268,7 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
                 builder.UseSetting("Scanner:Mode", "ClamAv");
                 builder.UseSetting("Scanner:ClamAv:Host", "127.0.0.1");
                 builder.UseSetting("Scanner:ClamAv:Port", "3310");
+                ConfigureStorageEncryption(builder);
                 builder.ConfigureTestServices(services =>
                 {
                     // Prevent background scanning against a real port during this test; upload must stay Pending and fail closed.
@@ -293,6 +299,12 @@ public sealed class ApplicationResumeScanAndDownloadTests(PostgresFixture postgr
             try { if (Directory.Exists(tempStorage)) Directory.Delete(tempStorage, recursive: true); }
             catch { /* best effort */ }
         }
+    }
+
+    private static void ConfigureStorageEncryption(IWebHostBuilder builder)
+    {
+        builder.UseSetting("Storage:Encryption:KeyId", "m4-test-key");
+        builder.UseSetting("Storage:Encryption:Key", Convert.ToBase64String(Enumerable.Range(1, 32).Select(i => (byte)i).ToArray()));
     }
 
     [Fact]

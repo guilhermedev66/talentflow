@@ -7,6 +7,7 @@ public enum ResumeKind { Pdf = 1, Docx = 2 }
 /// never in Production). Infected files are quarantined: nobody can download them and they cannot be used to apply.
 /// </summary>
 public enum ScanStatus { Pending = 1, Clean = 2, Infected = 3, Error = 4, Skipped = 5 }
+public enum ResumePurgeStatus { Active = 0, PurgePending = 1 }
 
 /// <summary>Metadata of a private resume binary. StorageKey is a server generated GUID and never derives from the uploaded name.</summary>
 public sealed class ResumeFile
@@ -40,6 +41,8 @@ public sealed class ResumeFile
     /// <summary>SHA-256 of the exact bytes that were scanned; the download re-checks the served bytes against it.</summary>
     public string? ScannedSha256 { get; private set; }
     public int ScanAttempts { get; private set; }
+    public ResumePurgeStatus PurgeStatus { get; private set; }
+    public DateTimeOffset? PurgeLeaseUntil { get; private set; }
     public DateTimeOffset? ScannedAt { get; private set; }
     public const int MaxScanAttempts = 3;
 
@@ -80,5 +83,11 @@ public sealed class ResumeFile
     {
         if (DeletedAt is not null) throw new InvalidOperationException("Resume is already deleted.");
         DeletedAt = now; IsCurrent = false;
+    }
+
+    public void MarkPurgePending(DateTimeOffset leaseUntil)
+    {
+        PurgeStatus = ResumePurgeStatus.PurgePending;
+        PurgeLeaseUntil = leaseUntil;
     }
 }

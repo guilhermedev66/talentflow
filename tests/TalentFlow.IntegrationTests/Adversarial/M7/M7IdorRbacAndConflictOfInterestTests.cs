@@ -325,9 +325,11 @@ public sealed class M7IdorRbacAndConflictOfInterestTests(PostgresFixture postgre
             "src/TalentFlow.Infrastructure/Persistence/CandidateApplicationQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/CandidateInterviewQueries.cs",
+            "src/TalentFlow.Infrastructure/Persistence/DeletionMaintenanceQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/InvitationAcceptQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/MembershipQueries.cs",
-            "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs"
+            "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs",
+            "src/TalentFlow.Infrastructure/Persistence/RetentionMaintenanceQueries.cs"
         ];
         Assert.Equal(expected, hits);
 

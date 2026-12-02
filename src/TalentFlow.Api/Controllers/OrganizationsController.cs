@@ -31,7 +31,8 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
         try { org = new Organization(request.Name, request.Slug, userId, time.GetUtcNow()); }
         catch (ArgumentException e) { ModelState.AddModelError("slug", e.Message); return ValidationProblem(ModelState); }
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await db.Users.FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\" = {userId} FOR UPDATE").SingleOrDefaultAsync(ct);
+        var creator = await db.Users.FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\" = {userId} FOR UPDATE").SingleOrDefaultAsync(ct);
+        if (creator is null || !creator.IsActive) return Unauthorized();
         var count = await db.Organizations.CountAsync(x => x.CreatedByUserId == userId, ct);
         if (count >= 3) return Problem(statusCode: StatusCodes.Status429TooManyRequests, title: "Organization creation limit reached.");
         db.Organizations.Add(org);

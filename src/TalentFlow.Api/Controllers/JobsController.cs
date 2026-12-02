@@ -191,7 +191,8 @@ public sealed class JobsController(ApplicationDbContext db, TimeProvider time, I
         {
             // Retention of the applications (and the resumes they reference) now runs from the end of the job. Same transaction.
             var retainUntil = now.AddMonths(TalentFlow.Infrastructure.Services.ApplicationService.RetentionMonths(configuration));
-            await db.Applications.Where(a => a.JobId == job.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.RetainUntil, retainUntil), ct);
+            await db.Applications.Where(a => a.JobId == job.Id && a.RetainUntil == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.RetainUntil, retainUntil), ct);
         }
         if (await SaveAsync(tx, ct) is { } failure) return failure;
         Response.Headers.ETag = JobApiSupport.ETag(job.RowVersion);

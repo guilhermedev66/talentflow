@@ -508,7 +508,7 @@ public sealed class CodeReviewRound2RegressionTests(PostgresFixture postgres) : 
 
         var tempStorage = Path.Combine(Path.GetTempPath(), "tf-m4-i5b-" + Guid.NewGuid().ToString("N"));
         var fakeScanner = new FixedScanner(ScanOutcome.Clean);
-        var countingStorage = new CountingOverrideFileStorage(new LocalFileStorage(tempStorage));
+        var countingStorage = new CountingOverrideFileStorage(new LocalFileStorage(tempStorage, "test-key", Enumerable.Range(1, 32).Select(x => (byte)x).ToArray()));
 
         try
         {

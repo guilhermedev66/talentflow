@@ -90,6 +90,8 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.Property(x => x.CreatedByIp).HasMaxLength(64);
             e.HasIndex(x => x.TokenHash).IsUnique();
             e.HasIndex(x => new { x.FamilyId, x.RevokedAt, x.ExpiresAt });
+            e.HasIndex(x => x.ExpiresAt);
+            e.HasIndex(x => x.CreatedAt).HasFilter("\"CreatedByIp\" IS NOT NULL");
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
             e.HasOne<RefreshToken>().WithMany().HasForeignKey(x => x.ReplacedById).OnDelete(DeleteBehavior.Restrict);
         });
@@ -100,7 +102,9 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.Property(x => x.TargetType).HasMaxLength(100);
             e.Property(x => x.TargetId).HasMaxLength(100);
             e.Property(x => x.Ip).HasMaxLength(64);
-            e.HasIndex(x => x.At);
+            e.HasIndex(x => x.At, "IX_AuditEvents_At");
+            e.HasIndex(x => new { x.OrganizationId, x.At, x.Id }, "IX_AuditEvents_Organization_At_Id");
+            e.HasIndex(x => x.At, "IX_AuditEvents_IpRetention").HasFilter("\"Ip\" IS NOT NULL");
         });
 
 
@@ -181,6 +185,7 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.Sha256).HasMaxLength(64).IsRequired();
             e.Property(x => x.ScanStatus).HasConversion<string>().HasMaxLength(20).HasDefaultValue(ScanStatus.Pending);
+            e.Property(x => x.PurgeStatus).HasConversion<string>().HasMaxLength(20).HasDefaultValue(ResumePurgeStatus.Active);
             e.Property(x => x.ScannedSha256).HasMaxLength(64);
             e.Ignore(x => x.ContentType);
             e.Ignore(x => x.DownloadFileName);
@@ -189,16 +194,21 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasIndex(x => x.UploadedAt).HasFilter("\"ScanStatus\" = 'Pending'").HasDatabaseName("IX_ResumeFiles_PendingScan");
             e.HasIndex(x => x.CandidateProfileId);
             e.HasIndex(x => x.CandidateProfileId).IsUnique().HasFilter("\"IsCurrent\" = TRUE AND \"DeletedAt\" IS NULL").HasDatabaseName("IX_ResumeFiles_OneCurrentPerProfile");
-            e.HasQueryFilter(x => x.DeletedAt == null); // soft-deleted resumes are invisible everywhere
+            e.HasIndex(x => x.PurgeLeaseUntil).HasFilter("\"PurgeStatus\" = 'PurgePending'").HasDatabaseName("IX_ResumeFiles_PurgeLease");
+            e.HasQueryFilter(x => x.DeletedAt == null && x.PurgeStatus == ResumePurgeStatus.Active); // soft-deleted/purging resumes are invisible everywhere
         });
         builder.Entity<DataRequest>(e =>
         {
             e.HasKey(x => x.Id);
             e.Property(x => x.Type).HasConversion<string>().HasMaxLength(20);
             e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20);
+            e.Property(x => x.Checkpoint).HasMaxLength(32);
+            e.Property(x => x.LastErrorCode).HasMaxLength(40);
+            e.Property(x => x.RowVersion).IsRowVersion();
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.UserId, x.Type });
-            e.HasIndex(x => x.UserId).IsUnique().HasFilter("\"Type\" = 'Deletion' AND \"Status\" = 'Pending'").HasDatabaseName("IX_DataRequests_OnePendingDeletionPerUser");
+            e.HasIndex(x => x.UserId).IsUnique().HasFilter("\"Type\" = 'Deletion' AND \"Status\" IN ('Pending', 'Executing', 'Failed')").HasDatabaseName("IX_DataRequests_OnePendingDeletionPerUser");
+            e.HasIndex(x => x.ScheduledFor).HasFilter("\"Type\" = 'Deletion' AND \"Status\" IN ('Pending', 'Executing')").HasDatabaseName("IX_DataRequests_DeletionQueue");
         });
 
 
@@ -279,9 +289,11 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CandidateUserId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<ResumeFile>().WithMany().HasForeignKey(x => x.ResumeFileId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.JobId, x.CandidateUserId }).IsUnique();
+            e.HasIndex(x => new { x.RetainUntil, x.Id }).HasFilter("\"RetainUntil\" IS NOT NULL").HasDatabaseName("IX_Applications_Retention");
             e.HasIndex(x => new { x.CandidateUserId, x.JobId, x.IdempotencyKey }).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL")
                 .HasDatabaseName("IX_Applications_Idempotency");
             e.HasIndex(x => new { x.OrganizationId, x.JobId, x.AppliedAt });
+            e.HasIndex(x => new { x.OrganizationId, x.AppliedAt }).HasDatabaseName("IX_Applications_Organization_AppliedAt");
             e.HasIndex(x => new { x.CandidateUserId, x.AppliedAt });
         });
         builder.Entity<ApplicationEvent>(e =>
@@ -322,6 +334,8 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.ByUserId).OnDelete(DeleteBehavior.Restrict);
             e.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.ApplicationId, x.At });
+            e.HasIndex(x => new { x.OrganizationId, x.JobId, x.At }).HasDatabaseName("IX_ApplicationMovements_Organization_Job_At");
+            e.HasIndex(x => new { x.OrganizationId, x.ToStatus, x.At }).HasDatabaseName("IX_ApplicationMovements_Organization_ToStatus_At");
             e.HasIndex(x => x.ToStageId);
         });
         builder.Entity<Evaluation>(e =>
@@ -456,6 +470,7 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasOne<ApplicationUser>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(x => new { x.ApplicationId, x.Status });
             e.HasIndex(x => new { x.OrganizationId, x.Status, x.StartsAt });
+            e.HasIndex(x => new { x.OrganizationId, x.CreatedAt, x.Status }).HasDatabaseName("IX_Interviews_Organization_Created_Status");
             e.ToTable(t =>
             {
                 t.HasCheckConstraint("CK_Interviews_EndsAfterStarts", "\"EndsAt\" > \"StartsAt\"");
@@ -494,6 +509,7 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasIndex(x => new { x.RecipientUserId, x.DedupeKey }).IsUnique();
             e.HasIndex(x => new { x.RecipientUserId, x.CreatedAt }, "IX_Notifications_Inbox");
             e.HasIndex(x => x.NextAttemptAt, "IX_Notifications_Worker").HasFilter("\"DeliveryStatus\" IN ('Pending', 'Failed')");
+            e.HasIndex(x => x.TerminalAt).HasFilter("\"TerminalAt\" IS NOT NULL").HasDatabaseName("IX_Notifications_TerminalRetention");
         });
         builder.Entity<NotificationPreference>(e =>
         {
@@ -517,6 +533,7 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             e.HasIndex(x => x.TokenHash).IsUnique();
             e.HasIndex(x => new { x.OrganizationId, x.NormalizedEmail }, "IX_OrganizationInvitations_OnePending").IsUnique().HasFilter("\"Status\" = 'Pending'");
             e.HasIndex(x => new { x.OrganizationId, x.Status, x.ExpiresAt });
+            e.HasIndex(x => x.NormalizedEmail).HasDatabaseName("IX_OrganizationInvitations_NormalizedEmail");
         });
 
         foreach (var entityType in builder.Model.GetEntityTypes().Where(t => typeof(ITenantEntity).IsAssignableFrom(t.ClrType)))
@@ -588,6 +605,8 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     private void ValidateTenantWrites()
     {
         ChangeTracker.DetectChanges();
+        if (ChangeTracker.Entries<AuditEvent>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Audit events are append-only.");
         // The application history is append-only.
         if (ChangeTracker.Entries<ApplicationEvent>().Any(e => e.State is EntityState.Modified or EntityState.Deleted)
             || ChangeTracker.Entries<ApplicationMovement>().Any(e => e.State is EntityState.Modified or EntityState.Deleted))

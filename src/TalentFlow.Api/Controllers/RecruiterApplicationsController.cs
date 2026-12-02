@@ -13,6 +13,7 @@ using TalentFlow.Domain.Applications;
 using TalentFlow.Domain.Candidates;
 using TalentFlow.Domain.Pipeline;
 using TalentFlow.Infrastructure.Persistence;
+using TalentFlow.Infrastructure.Storage;
 
 namespace TalentFlow.Api.Controllers;
 
@@ -142,8 +143,9 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
 
         // Bounded streaming read into ONE buffer sized from the registered size (+1 to detect growth), hashing as we go.
         var bytes = new byte[expectedLength];
-        using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+        try
         {
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             await using var stream = await storage.OpenReadAsync(resume.StorageKey, ct);
             if (stream is null) return Missing();
             var total = 0;
@@ -162,6 +164,7 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
                 || !string.Equals(actual, resume.ScannedSha256, StringComparison.OrdinalIgnoreCase))
                 return NotAvailable();
         }
+        catch (StorageException) { return NotAvailable(); }
 
         db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "application.resume.downloaded", "Application", app.Id.ToString(),
             HttpContext.Connection.RemoteIpAddress?.ToString()));

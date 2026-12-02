@@ -441,7 +441,7 @@ public sealed class AssessmentIdorRbacAndImmutabilityTests(PostgresFixture postg
             .ToArray();
 
         Assert.Equal(
-            ["CandidateApplicationQueries.cs", "CandidateAssessmentQueries.cs", "CandidateInterviewQueries.cs", "InvitationAcceptQueries.cs", "MembershipQueries.cs", "PublicJobQueries.cs"],
+            ["CandidateApplicationQueries.cs", "CandidateAssessmentQueries.cs", "CandidateInterviewQueries.cs", "DeletionMaintenanceQueries.cs", "InvitationAcceptQueries.cs", "MembershipQueries.cs", "PublicJobQueries.cs", "RetentionMaintenanceQueries.cs"],
             matches);
     }
 }

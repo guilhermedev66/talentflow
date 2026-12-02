@@ -63,6 +63,7 @@ public sealed class Notification
     public DateTimeOffset? LockedUntil { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public DateTimeOffset? SentAt { get; private set; }
+    public DateTimeOffset? TerminalAt { get; private set; }
     public DateTimeOffset? ReadAt { get; private set; }
 
     public void MarkRead(DateTimeOffset now) => ReadAt ??= now;

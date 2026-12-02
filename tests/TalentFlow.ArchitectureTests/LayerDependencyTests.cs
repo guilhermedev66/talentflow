@@ -76,7 +76,10 @@ public class LayerDependencyTests
                 "src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs",
                 // M7: the candidate's own interviews (no tenant) and the invitation acceptance by exact token hash (the invitee is not a member yet).
                 "src/TalentFlow.Infrastructure/Persistence/CandidateInterviewQueries.cs",
-                "src/TalentFlow.Infrastructure/Persistence/InvitationAcceptQueries.cs"
+                "src/TalentFlow.Infrastructure/Persistence/InvitationAcceptQueries.cs",
+                // M8: audited cross-tenant deletion and retention maintenance only.
+                "src/TalentFlow.Infrastructure/Persistence/DeletionMaintenanceQueries.cs",
+                "src/TalentFlow.Infrastructure/Persistence/RetentionMaintenanceQueries.cs"
             ],
             ["FromSqlRaw"] = migrations,
             ["ExecuteSqlRaw"] = migrations

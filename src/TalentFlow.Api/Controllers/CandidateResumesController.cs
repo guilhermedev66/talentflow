@@ -11,7 +11,7 @@ namespace TalentFlow.Api.Controllers;
 
 [Route("api/candidates/me/resumes")]
 public sealed class CandidateResumesController(ApplicationDbContext db, TimeProvider time, IFileStorage storage, IMalwareScanner scanner,
-    CandidateApplicationQueries applicationQueries)
+    CandidateApplicationQueries applicationQueries, TalentFlow.Infrastructure.Persistence.RetentionMaintenanceQueries retentionQueries)
     : CandidateControllerBase(db, time)
 {
     // 5 MB payload + 64 KB of multipart overhead.
@@ -116,8 +116,23 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
         if (profileId is null) return Missing();
         var resume = await Db.ResumeFiles.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.CandidateProfileId == profileId, ct);
         if (resume is null || resume.ScanStatus == ScanStatus.Infected) return Missing();   // infected files are quarantined
-        var stream = await storage.OpenReadAsync(resume.StorageKey, ct);
-        if (stream is null) return Missing();
+        if (resume.SizeBytes is <= 0 or > ResumeFile.MaxSizeBytes) return Missing();
+        var buffer = new byte[checked((int)resume.SizeBytes)];
+        try
+        {
+            await using var stream = await storage.OpenReadAsync(resume.StorageKey, ct);
+            if (stream is null) return Missing();
+            var offset = 0;
+            while (offset < buffer.Length)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(offset), ct);
+                if (read == 0) return Missing();
+                offset += read;
+            }
+            if (await stream.ReadAsync(new byte[1], ct) != 0
+                || !string.Equals(Convert.ToHexString(SHA256.HashData(buffer)), resume.Sha256, StringComparison.OrdinalIgnoreCase)) return Missing();
+        }
+        catch (TalentFlow.Infrastructure.Storage.StorageException) { return Missing(); }
 
         var disposition = new ContentDispositionHeaderValue("attachment") { FileName = resume.DownloadFileName };
         Response.Headers[HeaderNames.ContentDisposition] = disposition.ToString();
@@ -125,7 +140,7 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
         Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
         Response.Headers["X-Download-Options"] = "noopen";
         Response.Headers.CacheControl = "no-store";
-        return new FileStreamResult(stream, resume.ContentType);
+        return File(buffer, resume.ContentType);
     }
 
     [HttpDelete("{id:guid}"), EnableRateLimiting("candidate-write")]
@@ -145,9 +160,17 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
         await Db.SaveChangesAsync(ct);
         // Re-verify retention while still holding the lock: no new application can reference this resume after this point.
         var retained = await applicationQueries.IsResumeRetainedAsync(resume.Id, Time.GetUtcNow(), ct);
+        if (!retained) resume.MarkPurgePending(Time.GetUtcNow() + TimeSpan.FromMinutes(5));
         await tx.CommitAsync(ct);
-        // The binary of a resume that a retained application references is kept (physical purge is a later milestone).
-        if (!retained) await storage.DeleteAsync(key, CancellationToken.None);
+        if (!retained)
+        {
+            try
+            {
+                await storage.DeleteAsync(key, CancellationToken.None);
+                await retentionQueries.CompleteResumePurgeAsync(resume.Id, CancellationToken.None);
+            }
+            catch (TalentFlow.Infrastructure.Storage.StorageException) { /* RetentionPurger retries after the lease. */ }
+        }
         return NoContent();
     }
 

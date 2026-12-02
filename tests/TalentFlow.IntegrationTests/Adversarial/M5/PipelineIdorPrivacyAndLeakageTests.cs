@@ -692,6 +692,6 @@ public sealed class PipelineIdorPrivacyAndLeakageTests(PostgresFixture postgres)
             .ToArray();
 
         // M6 (B1) added CandidateAssessmentQueries; M7 (binding decision 7) added CandidateInterviewQueries and InvitationAcceptQueries. M5 itself added none.
-        Assert.Equal(["CandidateApplicationQueries.cs", "CandidateAssessmentQueries.cs", "CandidateInterviewQueries.cs", "InvitationAcceptQueries.cs", "MembershipQueries.cs", "PublicJobQueries.cs"], matches);
+        Assert.Equal(["CandidateApplicationQueries.cs", "CandidateAssessmentQueries.cs", "CandidateInterviewQueries.cs", "DeletionMaintenanceQueries.cs", "InvitationAcceptQueries.cs", "MembershipQueries.cs", "PublicJobQueries.cs", "RetentionMaintenanceQueries.cs"], matches);
     }
 }

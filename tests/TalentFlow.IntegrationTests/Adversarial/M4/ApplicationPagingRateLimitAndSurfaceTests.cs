@@ -399,7 +399,7 @@ public sealed class ApplicationPagingRateLimitAndSurfaceTests(PostgresFixture po
             AssertNoStore(res);
         }
 
-        // 2. IgnoreQueryFilters in src/ is strictly confined to the 3 expected audited classes.
+        // 2. IgnoreQueryFilters in src/ is strictly confined to the expected audited classes.
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "TalentFlow.slnx"))) dir = dir.Parent;
         Assert.NotNull(dir);
@@ -417,9 +417,11 @@ public sealed class ApplicationPagingRateLimitAndSurfaceTests(PostgresFixture po
             "src/TalentFlow.Infrastructure/Persistence/CandidateAssessmentQueries.cs",
             // M7 (binding decision 7): a candidate's own interviews, and the invitation acceptance by exact token hash (the invitee is not a member yet).
             "src/TalentFlow.Infrastructure/Persistence/CandidateInterviewQueries.cs",
+            "src/TalentFlow.Infrastructure/Persistence/DeletionMaintenanceQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/InvitationAcceptQueries.cs",
             "src/TalentFlow.Infrastructure/Persistence/MembershipQueries.cs",
-            "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs"
+            "src/TalentFlow.Infrastructure/Persistence/PublicJobQueries.cs",
+            "src/TalentFlow.Infrastructure/Persistence/RetentionMaintenanceQueries.cs"
         ];
         Assert.Equal(expectedBypasses, actualBypasses);
     }

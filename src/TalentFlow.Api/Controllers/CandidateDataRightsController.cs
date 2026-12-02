@@ -111,10 +111,13 @@ public sealed class CandidateDataRightsController(ApplicationDbContext db, TimeP
     public async Task<IActionResult> CancelDeletion(CancellationToken ct)
     {
         var userId = UserId();
-        var pending = await Db.DataRequests.SingleOrDefaultAsync(
+        var now = Time.GetUtcNow();
+        var pending = await Db.DataRequests.AsNoTracking().SingleOrDefaultAsync(
             r => r.UserId == userId && r.Type == DataRequestType.Deletion && r.Status == DataRequestStatus.Pending, ct);
         if (pending is null) return Missing();
-        pending.Cancel(Time.GetUtcNow());
+        var changed = await Db.DataRequests.Where(r => r.Id == pending.Id && r.Status == DataRequestStatus.Pending)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, DataRequestStatus.Cancelled).SetProperty(r => r.CancelledAt, now), ct);
+        if (changed != 1) return Missing();
         Audit("candidate.deletion_request.cancelled", "DataRequest", pending.Id.ToString());
         await Db.SaveChangesAsync(ct);
         return NoContent();
@@ -122,7 +125,8 @@ public sealed class CandidateDataRightsController(ApplicationDbContext db, TimeP
 
     private Task<DataRequest?> FindPendingAsync(Guid userId, CancellationToken ct) =>
         Db.DataRequests.AsNoTracking().SingleOrDefaultAsync(
-            r => r.UserId == userId && r.Type == DataRequestType.Deletion && r.Status == DataRequestStatus.Pending, ct);
+            r => r.UserId == userId && r.Type == DataRequestType.Deletion
+                && (r.Status == DataRequestStatus.Pending || r.Status == DataRequestStatus.Executing || r.Status == DataRequestStatus.Failed), ct);
 
     /// <summary>Password confirmation with lockout accounting. Failures are audited without the password and create nothing else.</summary>
     private async Task<bool> ConfirmPasswordAsync(string password, string failureAction, CancellationToken ct)

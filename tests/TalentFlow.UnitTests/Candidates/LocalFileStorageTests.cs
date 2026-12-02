@@ -4,7 +4,9 @@ namespace TalentFlow.UnitTests.Candidates;
 
 public sealed class LocalFileStorageTests : IDisposable
 {
+    private static readonly byte[] Key = Enumerable.Range(1, 32).Select(x => (byte)x).ToArray();
     private readonly string _root = Path.Combine(Path.GetTempPath(), "tf-storage-test-" + Guid.NewGuid().ToString("N"));
+    private LocalFileStorage CreateStorage(string? root = null) => new(root ?? _root, "test-key", Key);
 
     public void Dispose()
     {
@@ -16,7 +18,7 @@ public sealed class LocalFileStorageTests : IDisposable
     [Fact]
     public async Task Save_read_delete_roundtrip_by_guid()
     {
-        var storage = new LocalFileStorage(_root);
+        var storage = CreateStorage();
         var key = Guid.NewGuid();
         byte[] content = [1, 2, 3, 4, 5];
         await storage.SaveAsync(key, content, CancellationToken.None);
@@ -37,7 +39,7 @@ public sealed class LocalFileStorageTests : IDisposable
     [Fact]
     public async Task Delete_is_idempotent_and_missing_read_is_null()
     {
-        var storage = new LocalFileStorage(_root);
+        var storage = CreateStorage();
         var key = Guid.NewGuid();
         await storage.DeleteAsync(key, CancellationToken.None);
         await storage.DeleteAsync(key, CancellationToken.None);
@@ -47,7 +49,7 @@ public sealed class LocalFileStorageTests : IDisposable
     [Fact]
     public async Task Empty_guid_is_rejected_before_touching_the_filesystem()
     {
-        var storage = new LocalFileStorage(_root);
+        var storage = CreateStorage();
         await Assert.ThrowsAsync<ArgumentException>(() => storage.SaveAsync(Guid.Empty, new byte[] { 1 }, CancellationToken.None));
         await Assert.ThrowsAsync<ArgumentException>(() => storage.OpenReadAsync(Guid.Empty, CancellationToken.None));
         await Assert.ThrowsAsync<ArgumentException>(() => storage.DeleteAsync(Guid.Empty, CancellationToken.None));
@@ -57,7 +59,7 @@ public sealed class LocalFileStorageTests : IDisposable
     [Fact]
     public async Task Saving_the_same_key_twice_does_not_overwrite()
     {
-        var storage = new LocalFileStorage(_root);
+        var storage = CreateStorage();
         var key = Guid.NewGuid();
         await storage.SaveAsync(key, new byte[] { 1 }, CancellationToken.None);
         await Assert.ThrowsAnyAsync<IOException>(() => storage.SaveAsync(key, new byte[] { 2 }, CancellationToken.None));
@@ -69,26 +71,26 @@ public sealed class LocalFileStorageTests : IDisposable
     public void Root_inside_wwwroot_is_rejected(string folder)
     {
         var path = Path.Combine(Path.GetTempPath(), "tf-" + Guid.NewGuid().ToString("N"), folder, "files");
-        Assert.Throws<InvalidOperationException>(() => new LocalFileStorage(path));
+        Assert.Throws<InvalidOperationException>(() => CreateStorage(path));
         Assert.False(Directory.Exists(path));
     }
 
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
-    public void Root_must_be_configured(string root) => Assert.Throws<InvalidOperationException>(() => new LocalFileStorage(root));
+    public void Root_must_be_configured(string root) => Assert.Throws<InvalidOperationException>(() => CreateStorage(root));
 
     [SymlinkFact]
     public async Task Symbolic_link_inside_root_is_not_read()
     {
-        var storage = new LocalFileStorage(_root);
+        var storage = CreateStorage();
         var outside = _root + "-outside";
         Directory.CreateDirectory(outside);
         var secret = Path.Combine(outside, "secret.txt");
         await File.WriteAllTextAsync(secret, "secret");
         var key = Guid.NewGuid();
         File.CreateSymbolicLink(Path.Combine(_root, key.ToString("N")), secret);
-        Assert.Null(await storage.OpenReadAsync(key, CancellationToken.None));
+        await Assert.ThrowsAsync<StorageException>(() => storage.OpenReadAsync(key, CancellationToken.None));
     }
 
     [SymlinkFact]
@@ -97,7 +99,50 @@ public sealed class LocalFileStorageTests : IDisposable
         var real = _root + "-outside";
         Directory.CreateDirectory(real);
         Directory.CreateSymbolicLink(_root, real);
-        Assert.Throws<InvalidOperationException>(() => new LocalFileStorage(_root));
+        Assert.Throws<InvalidOperationException>(() => CreateStorage(_root));
+    }
+
+    [Fact]
+    public async Task Stored_bytes_are_encrypted_and_nonce_is_fresh()
+    {
+        var storage = CreateStorage(); var first = Guid.NewGuid(); var second = Guid.NewGuid();
+        byte[] content = [9, 8, 7, 6];
+        await storage.SaveAsync(first, content, default); await storage.SaveAsync(second, content, default);
+        var a = await File.ReadAllBytesAsync(Path.Combine(_root, first.ToString("N")));
+        var b = await File.ReadAllBytesAsync(Path.Combine(_root, second.ToString("N")));
+        Assert.StartsWith("TFEN", System.Text.Encoding.ASCII.GetString(a));
+        Assert.NotEqual(content, a);
+        Assert.NotEqual(a, b);
+    }
+
+    [Fact]
+    public async Task Tampered_ciphertext_is_rejected_before_a_stream_is_returned()
+    {
+        var storage = CreateStorage(); var key = Guid.NewGuid();
+        await storage.SaveAsync(key, new byte[] { 1, 2, 3, 4 }, default);
+        var path = Path.Combine(_root, key.ToString("N")); var envelope = await File.ReadAllBytesAsync(path);
+        envelope[^1] ^= 0x01; await File.WriteAllBytesAsync(path, envelope);
+        await Assert.ThrowsAsync<StorageException>(() => storage.OpenReadAsync(key, default));
+    }
+
+    [Fact]
+    public async Task Envelope_cannot_be_moved_to_another_storage_key_or_downgraded_to_plaintext()
+    {
+        var storage = CreateStorage(); var key = Guid.NewGuid(); var other = Guid.NewGuid();
+        await storage.SaveAsync(key, new byte[] { 4, 5, 6 }, default);
+        var source = Path.Combine(_root, key.ToString("N"));
+        File.Copy(source, Path.Combine(_root, other.ToString("N")));
+        await Assert.ThrowsAsync<StorageException>(() => storage.OpenReadAsync(other, default));
+        await File.WriteAllBytesAsync(source, new byte[] { 1, 2, 3, 4, 5, 6, 7 });
+        await Assert.ThrowsAsync<StorageException>(() => storage.OpenReadAsync(key, default));
+    }
+
+    [Fact]
+    public async Task Failed_delete_is_not_silently_reported_as_success()
+    {
+        var storage = CreateStorage(); var key = Guid.NewGuid();
+        Directory.CreateDirectory(Path.Combine(_root, key.ToString("N")));
+        await Assert.ThrowsAsync<StorageException>(() => storage.DeleteAsync(key, default));
     }
 }
 

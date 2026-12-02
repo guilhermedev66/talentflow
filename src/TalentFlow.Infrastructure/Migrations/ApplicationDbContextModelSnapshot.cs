@@ -312,6 +312,13 @@ namespace TalentFlow.Infrastructure.Migrations
 
                     b.HasIndex("JobId", "CurrentStageId");
 
+                    b.HasIndex("OrganizationId", "AppliedAt")
+                        .HasDatabaseName("IX_Applications_Organization_AppliedAt");
+
+                    b.HasIndex("RetainUntil", "Id")
+                        .HasDatabaseName("IX_Applications_Retention")
+                        .HasFilter("\"RetainUntil\" IS NOT NULL");
+
                     b.HasIndex("CandidateUserId", "JobId", "IdempotencyKey")
                         .IsUnique()
                         .HasDatabaseName("IX_Applications_Idempotency")
@@ -726,7 +733,12 @@ namespace TalentFlow.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("At");
+                    b.HasIndex(new[] { "At" }, "IX_AuditEvents_At");
+
+                    b.HasIndex(new[] { "At" }, "IX_AuditEvents_IpRetention")
+                        .HasFilter("\"Ip\" IS NOT NULL");
+
+                    b.HasIndex(new[] { "OrganizationId", "At", "Id" }, "IX_AuditEvents_Organization_At_Id");
 
                     b.ToTable("AuditEvents");
                 });
@@ -838,14 +850,40 @@ namespace TalentFlow.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<int>("AttemptCount")
+                        .HasColumnType("integer");
+
                     b.Property<DateTimeOffset?>("CancelledAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Checkpoint")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("ExecutionStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastErrorCode")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset?>("LockedUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("RequestedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<uint>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
 
                     b.Property<DateTimeOffset?>("ScheduledFor")
                         .HasColumnType("timestamp with time zone");
@@ -865,10 +903,14 @@ namespace TalentFlow.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ScheduledFor")
+                        .HasDatabaseName("IX_DataRequests_DeletionQueue")
+                        .HasFilter("\"Type\" = 'Deletion' AND \"Status\" IN ('Pending', 'Executing')");
+
                     b.HasIndex("UserId")
                         .IsUnique()
                         .HasDatabaseName("IX_DataRequests_OnePendingDeletionPerUser")
-                        .HasFilter("\"Type\" = 'Deletion' AND \"Status\" = 'Pending'");
+                        .HasFilter("\"Type\" = 'Deletion' AND \"Status\" IN ('Pending', 'Executing', 'Failed')");
 
                     b.HasIndex("UserId", "Type");
 
@@ -998,6 +1040,16 @@ namespace TalentFlow.Infrastructure.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<DateTimeOffset?>("PurgeLeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PurgeStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("Active");
+
                     b.Property<int>("ScanAttempts")
                         .HasColumnType("integer");
 
@@ -1035,6 +1087,10 @@ namespace TalentFlow.Infrastructure.Migrations
                         .IsUnique()
                         .HasDatabaseName("IX_ResumeFiles_OneCurrentPerProfile")
                         .HasFilter("\"IsCurrent\" = TRUE AND \"DeletedAt\" IS NULL");
+
+                    b.HasIndex("PurgeLeaseUntil")
+                        .HasDatabaseName("IX_ResumeFiles_PurgeLease")
+                        .HasFilter("\"PurgeStatus\" = 'PurgePending'");
 
                     b.HasIndex("StorageKey")
                         .IsUnique();
@@ -1200,6 +1256,9 @@ namespace TalentFlow.Infrastructure.Migrations
 
                     b.HasIndex("ApplicationId", "Status");
 
+                    b.HasIndex("OrganizationId", "CreatedAt", "Status")
+                        .HasDatabaseName("IX_Interviews_Organization_Created_Status");
+
                     b.HasIndex("OrganizationId", "Status", "StartsAt");
 
                     b.ToTable("Interviews", t =>
@@ -1347,6 +1406,9 @@ namespace TalentFlow.Infrastructure.Migrations
                     b.HasIndex("AcceptedByUserId");
 
                     b.HasIndex("InvitedByUserId");
+
+                    b.HasIndex("NormalizedEmail")
+                        .HasDatabaseName("IX_OrganizationInvitations_NormalizedEmail");
 
                     b.HasIndex("RevokedByUserId");
 
@@ -1641,6 +1703,9 @@ namespace TalentFlow.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("SentAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("TerminalAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -1649,6 +1714,10 @@ namespace TalentFlow.Infrastructure.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("OrganizationId");
+
+                    b.HasIndex("TerminalAt")
+                        .HasDatabaseName("IX_Notifications_TerminalRetention")
+                        .HasFilter("\"TerminalAt\" IS NOT NULL");
 
                     b.HasIndex("RecipientUserId", "DedupeKey")
                         .IsUnique();
@@ -1767,11 +1836,15 @@ namespace TalentFlow.Infrastructure.Migrations
 
                     b.HasIndex("FromStageId");
 
-                    b.HasIndex("OrganizationId");
-
                     b.HasIndex("ToStageId");
 
                     b.HasIndex("ApplicationId", "At");
+
+                    b.HasIndex("OrganizationId", "JobId", "At")
+                        .HasDatabaseName("IX_ApplicationMovements_Organization_Job_At");
+
+                    b.HasIndex("OrganizationId", "ToStatus", "At")
+                        .HasDatabaseName("IX_ApplicationMovements_Organization_ToStatus_At");
 
                     b.ToTable("ApplicationMovements");
                 });
@@ -2057,6 +2130,11 @@ namespace TalentFlow.Infrastructure.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt")
+                        .HasFilter("\"CreatedByIp\" IS NOT NULL");
+
+                    b.HasIndex("ExpiresAt");
 
                     b.HasIndex("ReplacedById");
 

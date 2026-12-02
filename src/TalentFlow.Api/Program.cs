@@ -19,6 +19,7 @@ using TalentFlow.Infrastructure.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 var testing = builder.Environment.IsEnvironment("Testing");
+var storageEncryption = TalentFlow.Infrastructure.Storage.StorageEncryptionOptions.Load(builder.Configuration, builder.Environment);
 var signingKey = builder.Configuration["Jwt:SigningKey"];
 if (!testing && string.IsNullOrWhiteSpace(signingKey))
     throw new InvalidOperationException("Configure Jwt:SigningKey using user-secrets or environment variable Jwt__SigningKey.");
@@ -69,7 +70,7 @@ builder.Services.AddSingleton<TalentFlow.Application.Candidates.IFileStorage>(_ 
         else
             throw new InvalidOperationException("Configure Storage:Root with a private directory outside any static files folder.");
     }
-    return new TalentFlow.Infrastructure.Storage.LocalFileStorage(root);
+    return new TalentFlow.Infrastructure.Storage.LocalFileStorage(root, storageEncryption.KeyId, storageEncryption.Key, storageEncryption.PreviousKeys);
 });
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
@@ -119,6 +120,11 @@ builder.Services.AddScoped<IAuthorizationHandler, OrganizationRouteHandler>();
 builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler, OrganizationNotFoundResultHandler>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.PublicJobQueries>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.CandidateApplicationQueries>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.DeletionMaintenanceQueries>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Persistence.RetentionMaintenanceQueries>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.DeletionExecutor>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.RetentionPurger>();
+builder.Services.AddScoped<TalentFlow.Infrastructure.Services.AncillaryRetentionService>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.ApplicationService>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.PipelineService>();
 builder.Services.AddScoped<TalentFlow.Infrastructure.Services.JobStageService>();
@@ -136,6 +142,12 @@ builder.Services.AddScoped<TalentFlow.Infrastructure.Services.NotificationInboxS
 builder.Services.AddScoped<TalentFlow.Infrastructure.Notifications.NotificationDispatcher>();
 TalentFlow.Infrastructure.Notifications.InvitationRegistration.AddInvitations(builder.Services, builder.Configuration, builder.Environment);
 if (!builder.Environment.IsEnvironment("Testing")) builder.Services.AddHostedService<TalentFlow.Infrastructure.Assessments.AssessmentExpiryService>();
+if (!testing)
+{
+    builder.Services.AddHostedService<TalentFlow.Infrastructure.Services.DeletionExecutorHostedService>();
+    builder.Services.AddHostedService<TalentFlow.Infrastructure.Services.RetentionPurgerHostedService>();
+    builder.Services.AddHostedService<TalentFlow.Infrastructure.Services.AncillaryRetentionHostedService>();
+}
 builder.Services.AddMalwareScanning(builder.Configuration, builder.Environment);
 builder.Services.AddAuthorizationBuilder()
     .SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build())
@@ -206,7 +218,9 @@ builder.Services.AddRateLimiter(options =>
     var invitationsAcceptIp = AddUserOrIpPolicy(options, "invitations-accept", 10, 30, TimeSpan.FromMinutes(1));
     var notificationsReadIp = AddUserOrIpPolicy(options, "notifications-read", 120, 360, TimeSpan.FromMinutes(1));
     var notificationsWriteIp = AddUserOrIpPolicy(options, "notifications-write", 60, 180, TimeSpan.FromMinutes(1));
-    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(interviewsWriteIp, interviewsReadIp, interviewRespondIp, invitationsManageIp, invitationsReadIp,
+    var analyticsLimits = TalentFlow.Api.Analytics.AnalyticsRateLimiting.Register(options);
+    options.GlobalLimiter = PartitionedRateLimiter.CreateChained(analyticsLimits.Read, analyticsLimits.Job,
+        interviewsWriteIp, interviewsReadIp, interviewRespondIp, invitationsManageIp, invitationsReadIp,
         invitationsAcceptIp, notificationsReadIp, notificationsWriteIp, assessmentManageIp, assessmentReadIp, assessmentCandidateIp, assessmentAssignIp, pipelineStageConfigIp, pipelineMoveIp, pipelineFeedbackIp, pipelineReadIp, appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
         jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
         candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);

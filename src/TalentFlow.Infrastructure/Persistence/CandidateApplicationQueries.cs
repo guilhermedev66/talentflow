@@ -10,7 +10,7 @@ namespace TalentFlow.Infrastructure.Persistence;
 public sealed record OpenJob(Guid Id, Guid OrganizationId, string Title, string OrganizationName);
 public sealed record ApplicationPage(IReadOnlyList<JobApplication> Items, int Page, int PageSize, bool HasMore);
 public sealed record RecruiterResume(JobApplication Application, ResumeFile Resume);
-public sealed record ScanTarget(Guid Id, Guid StorageKey, int Attempts);
+public sealed record ScanTarget(Guid Id, Guid StorageKey, int Attempts, string Sha256, long SizeBytes);
 
 // ---- candidate-facing projections (M5): explicit fields only; never ReasonCode, Note, actor, evaluations or notes ----
 public sealed record TimelineEntry(string Type, DateTimeOffset At, string? StageName);
@@ -85,14 +85,15 @@ public sealed class CandidateApplicationQueries(ApplicationDbContext db)
     {
         var app = await db.Applications.AsNoTracking().FirstOrDefaultAsync(a => a.Id == applicationId && a.JobId == jobId, ct);
         if (app is null) return null;
-        var resume = await db.ResumeFiles.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(r => r.Id == app.ResumeFileId, ct);
+        var resume = await db.ResumeFiles.IgnoreQueryFilters().AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Id == app.ResumeFileId && r.PurgeStatus == ResumePurgeStatus.Active, ct);
         return resume is null ? null : new RecruiterResume(app, resume);
     }
 
-    /// <summary>True when any application still within its retention references this resume; its binary must then be kept (purge is M8).</summary>
+    /// <summary>True when any application row, including an expired row not yet purged, still references this resume.</summary>
     public Task<bool> IsResumeRetainedAsync(Guid resumeId, DateTimeOffset now, CancellationToken ct) =>
         db.Applications.IgnoreQueryFilters().AsNoTracking()
-            .AnyAsync(a => a.ResumeFileId == resumeId && (a.RetainUntil == null || a.RetainUntil > now), ct);
+            .AnyAsync(a => a.ResumeFileId == resumeId, ct);
 
     // ===================== candidate-facing views (projection, external status, safe timeline) =====================
 
@@ -203,16 +204,18 @@ public sealed class CandidateApplicationQueries(ApplicationDbContext db)
     // ----- malware scanning (includes soft-deleted resumes that an application still references) -----
 
     public async Task<IReadOnlyList<Guid>> PendingScanIdsAsync(int take, CancellationToken ct) =>
-        await db.ResumeFiles.IgnoreQueryFilters().AsNoTracking().Where(r => r.ScanStatus == ScanStatus.Pending)
+        await db.ResumeFiles.IgnoreQueryFilters().AsNoTracking().Where(r => r.ScanStatus == ScanStatus.Pending && r.PurgeStatus == ResumePurgeStatus.Active
+                && (r.DeletedAt == null || db.Applications.IgnoreQueryFilters().Any(a => a.ResumeFileId == r.Id)))
             .OrderBy(r => r.UploadedAt).Select(r => r.Id).Take(take).ToListAsync(ct);
 
     public Task<ScanTarget?> ScanTargetAsync(Guid resumeId, CancellationToken ct) =>
-        db.ResumeFiles.IgnoreQueryFilters().AsNoTracking().Where(r => r.Id == resumeId && r.ScanStatus == ScanStatus.Pending)
-            .Select(r => new ScanTarget(r.Id, r.StorageKey, r.ScanAttempts)).FirstOrDefaultAsync(ct);
+        db.ResumeFiles.IgnoreQueryFilters().AsNoTracking().Where(r => r.Id == resumeId && r.ScanStatus == ScanStatus.Pending
+                && r.PurgeStatus == ResumePurgeStatus.Active && (r.DeletedAt == null || db.Applications.IgnoreQueryFilters().Any(a => a.ResumeFileId == r.Id)))
+            .Select(r => new ScanTarget(r.Id, r.StorageKey, r.ScanAttempts, r.Sha256, r.SizeBytes)).FirstOrDefaultAsync(ct);
 
     public async Task RecordScanAsync(Guid resumeId, bool? infected, string? scannedSha256, DateTimeOffset now, CancellationToken ct)
     {
-        var resume = await db.ResumeFiles.IgnoreQueryFilters().FirstOrDefaultAsync(r => r.Id == resumeId && r.ScanStatus == ScanStatus.Pending, ct);
+        var resume = await db.ResumeFiles.IgnoreQueryFilters().FirstOrDefaultAsync(r => r.Id == resumeId && r.ScanStatus == ScanStatus.Pending && r.PurgeStatus == ResumePurgeStatus.Active, ct);
         if (resume is null) return;
         if (infected is { } flag && scannedSha256 is not null) resume.ApplyScanResult(flag, scannedSha256, now);
         else resume.RecordScanFailure(now);

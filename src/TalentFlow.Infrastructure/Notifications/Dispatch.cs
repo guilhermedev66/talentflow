@@ -107,7 +107,7 @@ public sealed class NotificationDispatcher(ApplicationDbContext db, INotificatio
         var max = NotificationLimits.MaxAttempts;
         // A row whose lease expired while it was on its LAST attempt is a poison pill (the worker died or hung on it): dead, never sent again.
         await db.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE "Notifications" SET "DeliveryStatus" = 'Dead', "LockedUntil" = NULL
+                UPDATE "Notifications" SET "DeliveryStatus" = 'Dead', "LockedUntil" = NULL, "TerminalAt" = COALESCE("TerminalAt", {now})
                 WHERE "DeliveryStatus" = 'Processing' AND "LockedUntil" < {now} AND "Attempts" >= {max}
                 """, ct);
         var claimed = await db.Database.SqlQuery<Claim>($"""
@@ -127,7 +127,8 @@ public sealed class NotificationDispatcher(ApplicationDbContext db, INotificatio
                 await sender.SendAsync(new NotificationDelivery(c.Id, c.RecipientUserId, c.Type, c.DedupeKey), ct);
                 var sentAt = time.GetUtcNow();
                 await db.Notifications.Where(n => n.Id == id && n.DeliveryStatus == DeliveryStatus.Processing)
-                    .ExecuteUpdateAsync(s => s.SetProperty(n => n.DeliveryStatus, DeliveryStatus.Sent).SetProperty(n => n.SentAt, sentAt).SetProperty(n => n.LockedUntil, (DateTimeOffset?)null), ct);
+                    .ExecuteUpdateAsync(s => s.SetProperty(n => n.DeliveryStatus, DeliveryStatus.Sent).SetProperty(n => n.SentAt, sentAt)
+                        .SetProperty(n => n.TerminalAt, (DateTimeOffset?)sentAt).SetProperty(n => n.LockedUntil, (DateTimeOffset?)null), ct);
             }
             catch (Exception) when (!ct.IsCancellationRequested)
             {
@@ -135,7 +136,8 @@ public sealed class NotificationDispatcher(ApplicationDbContext db, INotificatio
                 var next = time.GetUtcNow() + NotificationLimits.Backoff(c.Attempts);
                 var status = dead ? DeliveryStatus.Dead : DeliveryStatus.Failed;
                 await db.Notifications.Where(n => n.Id == id && n.DeliveryStatus == DeliveryStatus.Processing)
-                    .ExecuteUpdateAsync(s => s.SetProperty(n => n.DeliveryStatus, status).SetProperty(n => n.NextAttemptAt, next).SetProperty(n => n.LockedUntil, (DateTimeOffset?)null), ct);
+                    .ExecuteUpdateAsync(s => s.SetProperty(n => n.DeliveryStatus, status).SetProperty(n => n.NextAttemptAt, next)
+                        .SetProperty(n => n.TerminalAt, dead ? time.GetUtcNow() : null).SetProperty(n => n.LockedUntil, (DateTimeOffset?)null), ct);
             }
         }
         return claimed.Count;
