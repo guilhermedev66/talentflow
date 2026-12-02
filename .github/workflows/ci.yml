@@ -1,15 +1,76 @@
 name: CI
+
 on:
   push:
     branches: [main]
   pull_request:
+
+# Least privilege: the workflow only reads the repository. No production secrets are used.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
 jobs:
-  backend:
+  build-test:
+    name: Build and tests (Postgres via Testcontainers)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
-      - run: dotnet build -c Release
-      - run: dotnet test -c Release --no-build
+      - name: Restore
+        run: dotnet restore
+      - name: Build (warnings are errors)
+        run: dotnet build -c Release --no-restore -warnaserror
+      - name: Architecture and unit tests
+        run: dotnet test -c Release --no-build tests/TalentFlow.ArchitectureTests tests/TalentFlow.UnitTests
+      - name: Integration tests
+        run: dotnet test -c Release --no-build tests/TalentFlow.IntegrationTests
+      - name: Fail if any test was skipped without a documented reason
+        if: always()
+        run: |
+          # Skips must carry an explicit reason string (Skip = "...") or be Linux-only conditions.
+          if grep -rEn 'Skip\s*=\s*""|\[Fact\(Skip\)\]' tests --include=*.cs; then
+            echo "Undocumented skip found" >&2; exit 1
+          fi
+
+  secret-scan:
+    name: Secret scan (full history)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dependency-scan:
+    name: Dependency vulnerability scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Fail on known vulnerable packages (including transitive)
+        run: |
+          dotnet restore
+          dotnet list TalentFlow.slnx package --vulnerable --include-transitive 2>&1 | tee vuln.txt
+          if grep -qE '^\s+>' vuln.txt; then echo "Vulnerable packages found" >&2; exit 1; fi
