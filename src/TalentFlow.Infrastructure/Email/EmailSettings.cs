@@ -38,7 +38,7 @@ public sealed record EmailSettings(EmailProviderKind Provider, bool RequireConfi
             throw new InvalidOperationException("Email:Provider must be Smtp outside Development and Testing; the sink and the fake are not providers.");
         if (provider == EmailProviderKind.Sink && !environment.IsDevelopment())
             throw new InvalidOperationException("Email:Provider Sink is only for Development.");
-        if (provider == EmailProviderKind.Fake && !testing && !environment.IsDevelopment())
+        if (provider == EmailProviderKind.Fake && !testing)
             throw new InvalidOperationException("Email:Provider Fake is only for Testing.");
 
         var requireConfirmation = bool.TryParse(configuration["Email:RequireConfirmation"], out var configured) ? configured : !relaxed;
@@ -71,8 +71,8 @@ public sealed record EmailSettings(EmailProviderKind Provider, bool RequireConfi
                 throw new InvalidOperationException("Email:Smtp:Port must be between 1 and 65535.");
             var user = configuration["Email:Smtp:Username"];
             var password = configuration["Email:Smtp:Password"];
-            if (string.IsNullOrEmpty(user)) user = null;
-            if (string.IsNullOrEmpty(password)) password = null;
+            if (string.IsNullOrWhiteSpace(user)) user = null;
+            if (string.IsNullOrWhiteSpace(password)) password = null;
             if (!relaxed)
             {
                 if (user is null) throw new InvalidOperationException("Configure Email:Smtp:Username.");
@@ -88,12 +88,16 @@ public sealed record EmailSettings(EmailProviderKind Provider, bool RequireConfi
         return new EmailSettings(provider, requireConfirmation, baseUrl, from, smtp);
     }
 
-    private static bool IsMailbox(string text) =>
-        MailAddress.TryCreate(text, out var address) && address.Address == text && !text.Any(char.IsControl);
+    private static bool IsMailbox(string text) => IsBareMailbox(text);
+
+    /// <summary>A canonical bare address: no display name, angle brackets, whitespace or control characters.</summary>
+    public static bool IsBareMailbox(string? text) =>
+        !string.IsNullOrEmpty(text) && !text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c is '<' or '>' or '"' or ',' or ';' or '\u2028' or '\u2029')
+        && MailAddress.TryCreate(text, out var address) && string.Equals(address.Address, text, StringComparison.Ordinal);
 
     private static Uri ParseOrigin(string text, bool relaxed)
     {
-        if (text.Contains('*') || !Uri.TryCreate(text, UriKind.Absolute, out var uri)
+        if (text.Contains('*') || text.Contains('@') || text.Contains('\\') || text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) || !Uri.TryCreate(text, UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttps && !(relaxed && uri.Scheme == Uri.UriSchemeHttp))
             || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)
             || (uri.AbsolutePath != "/") || text.Contains('#') || text.Contains('?'))

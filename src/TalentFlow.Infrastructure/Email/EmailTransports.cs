@@ -15,6 +15,10 @@ public sealed class SmtpEmailTransport(EmailSettings settings) : IEmailTransport
     public async Task SendAsync(EmailMessage message, CancellationToken ct)
     {
         var smtp = settings.Smtp ?? throw new InvalidOperationException("SMTP is not configured.");
+        // Header-injection / display-name guard, BEFORE any connection: the recipient must be a bare canonical address and the subject a single clean line.
+        if (!EmailSettings.IsBareMailbox(message.To)) throw new ArgumentException("The recipient must be a single bare e-mail address.", nameof(message));
+        if (message.Subject is null || message.Subject.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029'))
+            throw new ArgumentException("The subject must be a single line without control characters.", nameof(message));
         using var client = new SmtpClient(smtp.Host, smtp.Port) { EnableSsl = smtp.UseStartTls, DeliveryMethod = SmtpDeliveryMethod.Network, Timeout = 15_000 };
         if (smtp.Username is not null) client.Credentials = new NetworkCredential(smtp.Username, smtp.Password);
         using var mail = new MailMessage(new MailAddress(settings.From!), new MailAddress(message.To))
@@ -22,7 +26,11 @@ public sealed class SmtpEmailTransport(EmailSettings settings) : IEmailTransport
             Subject = message.Subject, Body = message.TextBody, IsBodyHtml = false,
             SubjectEncoding = System.Text.Encoding.UTF8, BodyEncoding = System.Text.Encoding.UTF8
         };
-        await client.SendMailAsync(mail, ct);
+        // SmtpClient.Timeout is ignored by SendMailAsync: enforce the deadline with a linked token.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        try { await client.SendMailAsync(mail, deadline.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException("SMTP delivery timed out."); }
     }
 }
 

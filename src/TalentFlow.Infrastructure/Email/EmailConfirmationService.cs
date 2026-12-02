@@ -154,23 +154,40 @@ public sealed class EmailConfirmationService(ApplicationDbContext db, EmailSetti
                 """, ct);
         total += await db.Database.ExecuteSqlInterpolatedAsync($"""
                 DELETE FROM "EmailOutbox" WHERE "Id" IN (
-                    SELECT "Id" FROM "EmailOutbox" WHERE "TerminalAt" < {terminalCutoff} LIMIT {batch} FOR UPDATE SKIP LOCKED)
+                    SELECT "Id" FROM "EmailOutbox" WHERE "TerminalAt" < {terminalCutoff} OR "UserId" IN (SELECT "Id" FROM "AspNetUsers" WHERE "IsActive" = FALSE) LIMIT {batch} FOR UPDATE SKIP LOCKED)
                 """, ct);
-        // An unconfirmed account that never became anything: no membership, application, profile, data request, interview or assignment.
+        // An unconfirmed account that never became anything. Never an anonymized/inactive account (M8 keeps those rows), never a PlatformAdmin.
+        // Candidates are picked first and deleted ONE BY ONE: a foreign-key violation (any Restrict FK to AspNetUsers) keeps that single row and can never
+        // roll back, or starve, the rest of the batch.
         if (settings.RequireConfirmation)
-        try { total += await db.Database.ExecuteSqlInterpolatedAsync($"""
-                DELETE FROM "AspNetUsers" u WHERE u."Id" IN (
-                    SELECT x."Id" FROM "AspNetUsers" x
-                    WHERE x."EmailConfirmed" = FALSE AND x."CreatedAt" < {accountCutoff}
-                      AND NOT EXISTS (SELECT 1 FROM "Memberships" m WHERE m."UserId" = x."Id")
-                      AND NOT EXISTS (SELECT 1 FROM "Applications" a WHERE a."CandidateUserId" = x."Id")
-                      AND NOT EXISTS (SELECT 1 FROM "CandidateProfiles" p WHERE p."UserId" = x."Id")
-                      AND NOT EXISTS (SELECT 1 FROM "DataRequests" d WHERE d."UserId" = x."Id")
-                      AND NOT EXISTS (SELECT 1 FROM "Notifications" n WHERE n."RecipientUserId" = x."Id")
-                      AND NOT EXISTS (SELECT 1 FROM "OrganizationInvitations" i WHERE i."AcceptedByUserId" = x."Id" OR i."InvitedByUserId" = x."Id")
-                    LIMIT {batch} FOR UPDATE OF x SKIP LOCKED)
-                """, ct); }
-        catch (Npgsql.PostgresException e) when (e.SqlState == Npgsql.PostgresErrorCodes.ForeignKeyViolation) { /* it did become something: keep it */ }
+        {
+            var candidates = await db.Database.SqlQuery<Guid>($"""
+                SELECT x."Id" AS "Value" FROM "AspNetUsers" x
+                WHERE x."EmailConfirmed" = FALSE AND x."IsActive" = TRUE AND x."CreatedAt" < {accountCutoff}
+                  AND NOT EXISTS (SELECT 1 FROM "AspNetUserRoles" ur JOIN "AspNetRoles" r ON r."Id" = ur."RoleId" WHERE ur."UserId" = x."Id" AND r."NormalizedName" = 'PLATFORMADMIN')
+                  AND NOT EXISTS (SELECT 1 FROM "Memberships" m WHERE m."UserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "Applications" a WHERE a."CandidateUserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "CandidateProfiles" p WHERE p."UserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "DataRequests" d WHERE d."UserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "Notifications" n WHERE n."RecipientUserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "NotificationPreferences" np WHERE np."UserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "JobFavorites" jf WHERE jf."CandidateUserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "Organizations" o WHERE o."CreatedByUserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "Jobs" j WHERE j."CreatedByUserId" = x."Id")
+                  AND NOT EXISTS (SELECT 1 FROM "OrganizationInvitations" i WHERE i."AcceptedByUserId" = x."Id" OR i."InvitedByUserId" = x."Id")
+                ORDER BY x."CreatedAt", x."Id" LIMIT {batch}
+                """).ToListAsync(ct);
+            foreach (var id in candidates)
+            {
+                try
+                {
+                    total += await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        DELETE FROM "AspNetUsers" WHERE "Id" = {id} AND "EmailConfirmed" = FALSE AND "IsActive" = TRUE
+                        """, ct);
+                }
+                catch (Npgsql.PostgresException e) when (e.SqlState == Npgsql.PostgresErrorCodes.ForeignKeyViolation) { /* it did become something: keep it */ }
+            }
+        }
         return total;
     }
 

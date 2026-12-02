@@ -87,7 +87,9 @@ public sealed class OrganizationInvitation : ITenantEntity
     {
         var text = email?.Trim();
         if (string.IsNullOrEmpty(text) || text.Length > InvitationLimits.MaxEmail || text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || TextRules.IsBidiControl(c))
-            || !new EmailAddressAttribute().IsValid(text))
+            || text.Any(c => c is '<' or '>' or '"' or ',' or ';')
+            || !new EmailAddressAttribute().IsValid(text)
+            || !System.Net.Mail.MailAddress.TryCreate(text, out var parsed) || !string.Equals(parsed.Address, text, StringComparison.Ordinal))
             throw new InvitationValidationException("email", "A valid email is required.");
         return text;
     }

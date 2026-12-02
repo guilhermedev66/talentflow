@@ -219,6 +219,7 @@ builder.Services.AddRateLimiter(options =>
         jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
         candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));
+    AddPolicy(options, "health-ready", 60, TimeSpan.FromMinutes(1));
 });
 
 var origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
@@ -290,7 +291,7 @@ app.Use(async (context, next) =>
 app.UseAuthorization();
 app.MapControllers();
 app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions { Predicate = _ => false }).AllowAnonymous();
-app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }).AllowAnonymous();
+app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions { Predicate = check => check.Tags.Contains("ready") }).AllowAnonymous().RequireRateLimiting("health-ready");
 if (app.Environment.IsDevelopment()) app.MapOpenApi();
 
 await SeedRolesAndOptionalAdminAsync(app);
@@ -370,7 +371,7 @@ static async Task SeedRolesAndOptionalAdminAsync(WebApplication app)
         throw new InvalidOperationException("Seed:PlatformAdmin:Email and Password must both be configured.");
     var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
     if (await users.FindByEmailAsync(email) is not null) return;
-    var user = new ApplicationUser { Id = Guid.NewGuid(), UserName = email, Email = email, DisplayName = "Platform Administrator", CreatedAt = time.GetUtcNow(), IsActive = true };
+    var user = new ApplicationUser { Id = Guid.NewGuid(), UserName = email, Email = email, DisplayName = "Platform Administrator", CreatedAt = time.GetUtcNow(), IsActive = true, EmailConfirmed = true };
     var created = await users.CreateAsync(user, password);
     if (!created.Succeeded) throw new InvalidOperationException("PlatformAdmin seed user could not be created.");
     var assigned = await users.AddToRoleAsync(user, "PlatformAdmin");

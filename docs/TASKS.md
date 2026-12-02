@@ -15,3 +15,7 @@ Estados: QUEUED · RUNNING · REVIEW · COMPLETED · FAILED · BLOCKED · RATE_L
 | M11 | a definir | Final gate + FRONTEND_HANDOFF.md | docs | | QUEUED | |
 | M9-REV | Antigravity | revisão de código/segurança do M9 | docs\/security\/M9_CODE_REVIEW.md, Adversarial\/M9Round2 | 0 BLOCKER\/IMPORTANT após correções | RUNNING | |
 | M10-A | Claude Frontend | spec + scaffold Angular em web/ | docs/M10_SPEC.md, web/ | build/test/lint verdes | RUNNING | |
+| M9-FIX | Claude Fallback | corrigir M9_CODE_REVIEW B1,B2,I1-I5 | src/Infrastructure/Email, DeletionExecutor, Program.cs | M9Round2 14/14 | RUNNING | |
+| M10-CAND | Claude Frontend | portal candidato | features/candidate | lint+build+test verdes | RUNNING | |
+| M10-REC | Antigravity | portal recrutador | features/recruiter | idem | RUNNING | |
+| M10-ADM | Codex Backend | portal admin+analytics | features/admin | idem | RUNNING | |

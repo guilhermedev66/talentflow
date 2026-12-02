@@ -69,6 +69,8 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now), ct);
         await db.CandidateProfiles.Where(p => p.UserId == userId)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.Visibility, TalentFlow.Domain.Candidates.ProfileVisibility.Private), ct);
+        await db.EmailConfirmationTokens.Where(t => t.UserId == userId && t.UsedAt == null && t.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now), ct);
     }
 
     public async Task<IReadOnlyList<Guid>> ActiveOrganizationIdsAsync(Guid userId, CancellationToken ct) =>
@@ -244,6 +246,9 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
                 .SetProperty(i => i.Status, InvitationStatus.Revoked).SetProperty(i => i.RevokedAt, now), ct);
         await subjectInvitations.Where(i => i.Status != InvitationStatus.Pending)
             .ExecuteUpdateAsync(s => s.SetProperty(i => i.Email, display).SetProperty(i => i.NormalizedEmail, placeholder), ct);
+        // M9: the subject's e-mail lives in clear text in EmailConfirmationTokens.NormalizedEmail; the account is anonymized, never deleted, so no cascade fires.
+        await db.EmailConfirmationTokens.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);
+        await db.EmailOutbox.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);
         await db.UserClaims.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);
         await db.UserLogins.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);
         await db.UserTokens.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);
