@@ -146,3 +146,12 @@ Em cada onda, revisão read-only deve separar autenticação de autorização e 
 10. Workflow remoto executou secret scan, dependency scan, testes e branch protection? Quais exceções têm prazo/responsável?
 11. Operação evita alegar conformidade integral com a LGPD e identifica responsabilidades e decisões que permanecem humanas?
 
+
+## Decisões vinculantes pós-revisão (2026-12-02)
+
+`docs/security/M9_DESIGN_REVIEW.md` é adotado INTEGRALMENTE (B1–B6, I1–I6, O1–O4); em conflito com o texto acima, a revisão prevalece, inclusive sobre propriedade de arquivos e ordem de migrations (uma migration por vez, dono único do ApplicationDbContext por onda). Itens que dependem de ação humana (remoto GitHub/Actions, provedor e credenciais de e-mail, CIDRs de proxy, backend de limiter) ficam NOT RUN/desligados e documentados; nada é declarado coberto sem execução real.
+
+## Execução (2026-12-02)
+- Faixa A (Codex): Onda 1 completa (Program.cs, StartupConfiguration, headers, CORS, ForwardedHeaders, testes de startup) + correções B5 de código (ClamAvScanner, ResumeScanService, RecruiterApplicationsController allowlist) e hardening do docker-compose (O2).
+- Faixa B (Claude Fallback): fechamento de OPTIONAL sem schema e sem Program.cs: MeetingUrlRules `\` (M7 O6), N+1 de entrevistas (M7 O1), RequestSizeLimit + query params desconhecidos com precedência 401/404 → 413/400 (I6/M7 O2), SKIP LOCKED/LIMIT no reaper (M7 O7), expiração M6 O1 escopada ao usuário, M8 R1/R2/R3.
+- Depois: Onda 2 (e-mail), Onda 3 (limiter/índices), Onda 4 (CI/ClamAV/backup) conforme dependências humanas.
