@@ -1,0 +1,10 @@
+title = "TalentFlow gitleaks config"
+
+[extend]
+useDefault = true
+
+# StartupConfiguration.cs contains the DENY-LIST of weak/default secrets that startup must reject
+# in Staging/Production (e.g. "test-secret"). They are literals used to refuse insecure config, not credentials.
+[[allowlists]]
+description = "Deny-list of weak default secrets in startup validation"
+paths = ['''src/TalentFlow\.Api/StartupConfiguration\.cs''']

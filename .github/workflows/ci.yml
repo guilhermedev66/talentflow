@@ -33,8 +33,10 @@ jobs:
         run: dotnet restore
       - name: Build (warnings are errors)
         run: dotnet build -c Release --no-restore -warnaserror
-      - name: Architecture and unit tests
-        run: dotnet test -c Release --no-build tests/TalentFlow.ArchitectureTests tests/TalentFlow.UnitTests
+      - name: Architecture tests
+        run: dotnet test -c Release --no-build tests/TalentFlow.ArchitectureTests
+      - name: Unit tests
+        run: dotnet test -c Release --no-build tests/TalentFlow.UnitTests
       - name: Integration tests
         run: dotnet test -c Release --no-build tests/TalentFlow.IntegrationTests
       - name: Fail if any test was skipped without a documented reason
