@@ -101,7 +101,15 @@ public sealed class ClamAvScannerTests
     public async Task Server_that_refuses_to_read_the_request_is_unavailable()
     {
         var (port, server, listener) = await StartAsync(null, closeImmediately: true);
-        try { Assert.Equal(ScanOutcome.Unavailable, await new ClamAvScanner("127.0.0.1", port).ScanAsync(new byte[100], CancellationToken.None)); await server; }
+        try
+        {
+            var outcome = await new ClamAvScanner("127.0.0.1", port).ScanAsync(new byte[100], CancellationToken.None);
+            // Platform-dependent on the wire: Windows resets the write (IOException => Unavailable); Linux accepts the small write
+            // and reads EOF with zero reply bytes (=> Error, same as an empty reply, see the I4 regression). The security property is
+            // the same on both: a server that closes without replying never yields a verdict (never Clean or Infected).
+            Assert.True(outcome is ScanOutcome.Unavailable or ScanOutcome.Error, $"unexpected outcome {outcome}");
+            await server;
+        }
         finally { listener.Stop(); }
     }
 
