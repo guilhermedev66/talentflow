@@ -2,11 +2,10 @@ import { Routes } from '@angular/router';
 import { orgGuard } from '../../core/auth/guards';
 import { PlaceholderPage } from '../placeholder';
 
-const ADMIN = { orgRoles: ['OrganizationAdmin'] };
-
 /**
- * Portal da organizacao: `/org/:orgId/...`. Recrutador e admin compartilham o shell; telas de admin
- * (membros, convites, auditoria) exigem OrganizationAdmin (o servidor responde 404 uniforme a quem nao e).
+ * Portal da organizacao: `/org/:orgId/...`. Este arquivo so MONTA os dois conjuntos de rotas (cada um com dono proprio):
+ * recruiter.routes.ts (vagas, pipeline, candidaturas, questionarios, entrevistas) e
+ * ../admin/admin.routes.ts (analytics, membros, convites, auditoria; exigem OrganizationAdmin onde indicado).
  */
 export const ORG_ROUTES: Routes = [
   { path: '', title: 'Minhas organizacoes', component: PlaceholderPage },
@@ -15,15 +14,8 @@ export const ORG_ROUTES: Routes = [
     canActivate: [orgGuard],
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'vagas' },
-      { path: 'vagas', title: 'Vagas da organizacao', component: PlaceholderPage },
-      { path: 'vagas/:jobId/pipeline', title: 'Pipeline (Kanban)', component: PlaceholderPage },
-      { path: 'vagas/:jobId/candidaturas/:applicationId', title: 'Candidatura', component: PlaceholderPage },
-      { path: 'questionarios', title: 'Questionarios de avaliacao', component: PlaceholderPage },
-      { path: 'entrevistas', title: 'Entrevistas', component: PlaceholderPage },
-      { path: 'analytics', title: 'Analytics', component: PlaceholderPage },
-      { path: 'membros', title: 'Membros', component: PlaceholderPage, canActivate: [orgGuard], data: ADMIN },
-      { path: 'convites', title: 'Convites', component: PlaceholderPage, canActivate: [orgGuard], data: ADMIN },
-      { path: 'auditoria', title: 'Auditoria', component: PlaceholderPage, canActivate: [orgGuard], data: ADMIN },
+      { path: '', loadChildren: () => import('./recruiter.routes').then((m) => m.RECRUITER_ROUTES) },
+      { path: '', loadChildren: () => import('../admin/admin.routes').then((m) => m.ADMIN_ROUTES) },
     ],
   },
 ];

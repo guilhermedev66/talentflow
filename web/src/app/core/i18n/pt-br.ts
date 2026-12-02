@@ -1,4 +1,8 @@
-/** Catalogo unico pt-BR. Chaves tipadas: `t('auth.login.title')`. Reskin/idiomas futuros trocam so este arquivo. */
+import { PT_BR_ADMIN } from './pt-br.admin';
+import { PT_BR_CANDIDATE } from './pt-br.candidate';
+import { PT_BR_RECRUITER } from './pt-br.recruiter';
+
+/** Catalogo unico pt-BR (base + um arquivo por portal, cada um com dono proprio). Chaves tipadas: `t('auth.login.title')`. Reskin/idiomas futuros trocam so este arquivo. */
 export const PT_BR = {
   'app.name': 'TalentFlow',
   'nav.jobs': 'Vagas',
@@ -44,6 +48,9 @@ export const PT_BR = {
   'error.validation': 'Revise os campos destacados.',
   'error.unauthorized': 'Credenciais invalidas ou sessao expirada.',
   'error.unknown': 'Erro inesperado.',
+  ...PT_BR_CANDIDATE,
+  ...PT_BR_RECRUITER,
+  ...PT_BR_ADMIN,
 } as const;
 
 export type MessageKey = keyof typeof PT_BR;
