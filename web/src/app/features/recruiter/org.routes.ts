@@ -1,6 +1,5 @@
 import { Routes } from '@angular/router';
 import { orgGuard } from '../../core/auth/guards';
-import { PlaceholderPage } from '../placeholder';
 
 /**
  * Portal da organizacao: `/org/:orgId/...`. Este arquivo so MONTA os dois conjuntos de rotas (cada um com dono proprio):
@@ -8,7 +7,7 @@ import { PlaceholderPage } from '../placeholder';
  * ../admin/admin.routes.ts (analytics, membros, convites, auditoria; exigem OrganizationAdmin onde indicado).
  */
 export const ORG_ROUTES: Routes = [
-  { path: '', title: 'Minhas organizacoes', component: PlaceholderPage },
+  { path: '', title: 'Minhas organizacoes', loadComponent: () => import('../admin/org-picker').then((m) => m.OrgPickerPage) },
   {
     path: ':orgId',
     canActivate: [orgGuard],

@@ -4,10 +4,11 @@ import { PublicJobDetail } from '../../api/models';
 import { errorMessage } from '../../core/http/error-message';
 import { TranslatePipe } from '../../core/i18n/i18n';
 import { AlertComponent } from '../../shared/ui/alert';
+import { ApplyFormComponent } from '../candidate/applications/apply-form';
 
 @Component({
   selector: 'tf-job-detail',
-  imports: [TranslatePipe, AlertComponent],
+  imports: [TranslatePipe, AlertComponent, ApplyFormComponent],
   template: `
     @if (error(); as message) {
       <tf-alert>{{ message }}</tf-alert>
@@ -21,6 +22,7 @@ import { AlertComponent } from '../../shared/ui/alert';
           <li>{{ r.text }}</li>
         }
       </ul>
+      <tf-apply-form [jobId]="j.id" />
     } @else {
       <p aria-live="polite">{{ 'common.loading' | t }}</p>
     }
