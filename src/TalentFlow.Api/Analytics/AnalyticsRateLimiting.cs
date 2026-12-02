@@ -18,7 +18,7 @@ public static class AnalyticsRateLimiting
         (AddUserOrIpPolicy(options, ReadPolicy, 60, 120, TimeSpan.FromMinutes(1)),
          AddUserOrIpPolicy(options, JobPolicy, 30, 90, TimeSpan.FromMinutes(1)));
 
-    private static PartitionedRateLimiter<HttpContext> AddUserOrIpPolicy(RateLimiterOptions options, string name, int userPermits, int ipPermits, TimeSpan window)
+    internal static PartitionedRateLimiter<HttpContext> AddUserOrIpPolicy(RateLimiterOptions options, string name, int userPermits, int ipPermits, TimeSpan window)
     {
         options.AddPolicy(name, httpContext => RateLimitPartition.GetFixedWindowLimiter(
             httpContext.User.FindFirstValue("sub") ?? $"ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}",

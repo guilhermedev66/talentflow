@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using TalentFlow.Api.Admin;
 using TalentFlow.Domain;
 using TalentFlow.Infrastructure.Identity;
 using TalentFlow.Infrastructure.Persistence;
@@ -18,6 +19,7 @@ namespace TalentFlow.Api.Controllers;
 public sealed class OrganizationsController(ApplicationDbContext db, UserManager<ApplicationUser> users,
     MembershipQueries membershipQueries, IAuthorizationService authorization, TimeProvider time) : ControllerBase
 {
+    private const int MaxMembers = 500;
     public sealed record CreateOrganizationRequest([Required, StringLength(200)] string Name, [Required, StringLength(80)] string Slug);
     public sealed record ChangeRoleRequest(string? Role);
     public sealed record OrganizationResponse(Guid Id, string Name, string Slug, string Role, DateTimeOffset CreatedAt);
@@ -67,51 +69,55 @@ public sealed class OrganizationsController(ApplicationDbContext db, UserManager
         return result is null ? NotFound() : Ok(result);
     }
 
-    [HttpGet("{id:guid}/members")]
-    public async Task<IActionResult> Members(Guid id, CancellationToken ct)
+    /// <summary>
+    /// Admin-only listing (declarative policy, any denial is the uniform 404). Contract kept from M1: a JSON array including the e-mail, which
+    /// is what an admin needs to tell members with the same display name apart. Only ACTIVE memberships of ACTIVE users, bounded and with a timeout.
+    /// </summary>
+    [HttpGet("{orgId:guid}/members"), Authorize(Policy = "OrganizationRouteAdmin"), EnableRateLimiting(AdminRateLimiting.MembersReadPolicy)]
+    public async Task<IActionResult> Members(Guid orgId, CancellationToken ct)
     {
-        if (!await IsOrganizationAdminAsync(id)) return NotFound();
+        db.Database.SetCommandTimeout(TimeSpan.FromSeconds(5));
         var result = await (from m in db.Memberships
                             join u in users.Users on m.UserId equals u.Id
-                            where m.OrganizationId == id && m.RemovedAt == null
-                            orderby u.DisplayName
-                            select new MemberResponse(m.Id, u.Id, u.Email!, u.DisplayName, m.Role.ToString(), m.CreatedAt)).ToListAsync(ct);
+                            where m.OrganizationId == orgId && m.RemovedAt == null && u.IsActive
+                            orderby u.DisplayName, m.Id
+                            select new MemberResponse(m.Id, u.Id, u.Email!, u.DisplayName, m.Role.ToString(), m.CreatedAt)).Take(MaxMembers).ToListAsync(ct);
         return Ok(result);
     }
 
-    [HttpPatch("{id:guid}/members/{membershipId:guid}"), EnableRateLimiting("membership-write")]
-    public async Task<IActionResult> ChangeRole(Guid id, Guid membershipId, ChangeRoleRequest request, CancellationToken ct)
+    [HttpPatch("{orgId:guid}/members/{membershipId:guid}"), Authorize(Policy = "OrganizationRouteAdmin"), EnableRateLimiting(AdminRateLimiting.MembershipWritePolicy)]
+    public async Task<IActionResult> ChangeRole(Guid orgId, Guid membershipId, ChangeRoleRequest request, CancellationToken ct)
     {
-        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         if (!TryRole(request.Role, out var role)) return ValidationProblem(new ValidationProblemDetails(new Dictionary<string, string[]> { ["role"] = ["Role must be Recruiter or OrganizationAdmin."] }));
+        // Lock order: Organizations first, then the memberships. The actor's admin role is re-validated UNDER the lock.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        if (!await LockOrganizationAsync(id, ct)) return NotFound();
-        if (!await IsOrganizationAdminAsync(id)) return NotFound();
-        var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == id && m.RemovedAt == null, ct);
+        if (!await LockOrganizationAsync(orgId, ct)) return NotFound();
+        if (!await IsOrganizationAdminAsync(orgId)) return NotFound();
+        var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == orgId && m.RemovedAt == null, ct);
         if (target is null) return NotFound();
         if (target.Role == OrganizationRole.OrganizationAdmin && role != OrganizationRole.OrganizationAdmin &&
-            await db.Memberships.CountAsync(m => m.OrganizationId == id && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin, ct) <= 1)
+            await db.Memberships.CountAsync(m => m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin, ct) <= 1)
             return Problem(statusCode: 409, title: "The last organization admin cannot be demoted.");
         target.ChangeRole(role);
-        db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), id, "membership.role_changed", "Membership", target.Id.ToString(), Ip()));
+        db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "admin.member.role_changed", "Membership", target.Id.ToString(), Ip()));
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return Ok(new { target.Id, Role = target.Role.ToString() });
     }
 
-    [HttpDelete("{id:guid}/members/{membershipId:guid}"), EnableRateLimiting("membership-write")]
-    public async Task<IActionResult> Remove(Guid id, Guid membershipId, CancellationToken ct)
+    /// <summary>Deactivates the membership (soft: RemovedAt), never the account. At least one active admin always remains (409 otherwise).</summary>
+    [HttpDelete("{orgId:guid}/members/{membershipId:guid}"), Authorize(Policy = "OrganizationRouteAdmin"), EnableRateLimiting(AdminRateLimiting.MembershipWritePolicy)]
+    public async Task<IActionResult> Remove(Guid orgId, Guid membershipId, CancellationToken ct)
     {
-        if (!await IsOrganizationAdminAsync(id)) return NotFound();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        if (!await LockOrganizationAsync(id, ct)) return NotFound();
-        if (!await IsOrganizationAdminAsync(id)) return NotFound();
-        var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == id && m.RemovedAt == null, ct);
+        if (!await LockOrganizationAsync(orgId, ct)) return NotFound();
+        if (!await IsOrganizationAdminAsync(orgId)) return NotFound();
+        var target = await db.Memberships.SingleOrDefaultAsync(m => m.Id == membershipId && m.OrganizationId == orgId && m.RemovedAt == null, ct);
         if (target is null) return NotFound();
         if (target.Role == OrganizationRole.OrganizationAdmin &&
-            await db.Memberships.CountAsync(m => m.OrganizationId == id && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin, ct) <= 1)
+            await db.Memberships.CountAsync(m => m.OrganizationId == orgId && m.RemovedAt == null && m.Role == OrganizationRole.OrganizationAdmin, ct) <= 1)
             return Problem(statusCode: 409, title: "The last organization admin cannot be removed.");
         target.Remove(time.GetUtcNow());
-        db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), id, "membership.removed", "Membership", target.Id.ToString(), Ip()));
+        db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "admin.member.deactivated", "Membership", target.Id.ToString(), Ip()));
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         return NoContent();
     }

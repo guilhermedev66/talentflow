@@ -219,13 +219,14 @@ builder.Services.AddRateLimiter(options =>
     var notificationsReadIp = AddUserOrIpPolicy(options, "notifications-read", 120, 360, TimeSpan.FromMinutes(1));
     var notificationsWriteIp = AddUserOrIpPolicy(options, "notifications-write", 60, 180, TimeSpan.FromMinutes(1));
     var analyticsLimits = TalentFlow.Api.Analytics.AnalyticsRateLimiting.Register(options);
+    var adminLimits = TalentFlow.Api.Admin.AdminRateLimiting.Register(options);
     options.GlobalLimiter = PartitionedRateLimiter.CreateChained(analyticsLimits.Read, analyticsLimits.Job,
+        adminLimits.MembersRead, adminLimits.AuditRead, adminLimits.MembershipWrite,
         interviewsWriteIp, interviewsReadIp, interviewRespondIp, invitationsManageIp, invitationsReadIp,
         invitationsAcceptIp, notificationsReadIp, notificationsWriteIp, assessmentManageIp, assessmentReadIp, assessmentCandidateIp, assessmentAssignIp, pipelineStageConfigIp, pipelineMoveIp, pipelineFeedbackIp, pipelineReadIp, appApplyIp, appWithdrawIp, appCandidateReadIp, appRecruiterReadIp, appResumeDownloadIp,
         jobWriteIp, favoritesIp, sessionWriteIpLimiter, meIpLimiter,
         candidateUploadIp, candidateExportIp, candidateDeletionIp, candidateDeletionCancelIp, candidateDownloadIp, candidateWriteIp);
     AddPolicy(options, "organization-create", 5, TimeSpan.FromHours(1));
-    AddPolicy(options, "membership-write", 30, TimeSpan.FromMinutes(1));
 });
 
 var origins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];

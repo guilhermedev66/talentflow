@@ -219,3 +219,10 @@ Job `description` and requirement `text` are checked against a documented list o
 
 - Deletion, retention and ancillary `BackgroundService`s are not registered in `Testing`; tests call `RunOnceAsync` directly. Production jobs use bounded batches and PostgreSQL `SKIP LOCKED` claims. Rate limits remain in-memory per instance; multi-instance HTTP rate limiting and production deployment hardening remain M9 work.
 - M8 analytics is read-only and organization-scoped. Aggregates are released only when at least five distinct candidates contribute; suppressed cells omit exact counts and `sampleSize`, and query shapes/windows are bounded to prevent differencing. No candidate/application identifiers, PII, notes, answers, resume content or interview logistics appear in responses.
+
+
+## M8 admin and audit (Onda 2)
+
+- `GET /members`, `PATCH|DELETE /members/{id}` and `GET /audit-events` use the declarative `OrganizationRouteAdmin` policy (uniform `404`). Member mutations lock `Organizations` first and re-validate the actor under the lock; the last active admin can never be removed or demoted (`409`).
+- `GET /audit-events` returns only an allowlisted set of organizational actions of the route organization (no IP, no global events), a window of at most 90 days with explicit offsets, and a signed opaque cursor bound to organization and window. Reading it is itself audited once per request as `admin.audit.read` with only the organization id.
+- Residual: the cursor key is derived from `Jwt:SigningKey`, so rotating that key invalidates outstanding cursors (they simply return `400`). Rate limiting stays single-instance in memory (M9).

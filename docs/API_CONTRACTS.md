@@ -20,10 +20,11 @@ All error responses use `application/problem+json`. Endpoints require a valid be
 | `POST /api/organizations` | `{ name, slug }` | `201` organization | Any authenticated user can onboard an organization and becomes its OrganizationAdmin. Maximum three created by that user. |
 | `GET /api/organizations` | — | `200` array | Lists only the caller's active memberships. |
 | `GET /api/organizations/{id}` | — | `200` organization | Requires matching tenant header and active membership; otherwise `404`. |
-| `GET /api/organizations/{id}/members` | — | `200` member array | OrganizationAdmin only; Recruiter receives `404`. |
+| `GET /api/organizations/{id}/members` | — | `200` member array `[{ id, userId, email, displayName, role, createdAt }]` | OrganizationAdmin only (declarative `OrganizationRouteAdmin`; any denial is the uniform `404`). Only ACTIVE memberships of ACTIVE users, ordered by display name, at most 500 rows, 5 s timeout, `no-store`. Rate limit `members-read` 60/min user + 120/min IP. |
 | `POST /api/organizations/{id}/members` | — | **removed (M7)** | Members are added only through an invitation the invitee accepts (see "M7 API contracts"). The route no longer exists (`405`/`404`). |
-| `PATCH /api/organizations/{id}/members/{membershipId}` | `{ role }` | `200 { id, role }` | Admin only; cannot demote the last active admin (`409`). |
-| `DELETE /api/organizations/{id}/members/{membershipId}` | — | `204` | Admin only; cannot remove the last active admin (`409`). |
+| `PATCH /api/organizations/{id}/members/{membershipId}` | `{ role }` | `200 { id, role }` | Admin only; cannot demote the last active admin (`409`). Lock order: `Organizations FOR UPDATE` first, then the actor's admin role is re-checked under the lock. Audited as `admin.member.role_changed`. Rate limit `membership-write` 20/min user + 60/min IP. |
+| `DELETE /api/organizations/{id}/members/{membershipId}` | — | `204` | Admin only. Soft deactivation (`RemovedAt`), never deletes the account; already removed or foreign id → `404`. Cannot remove the last active admin (`409`); two concurrent removals serialize on `Organizations FOR UPDATE` (one wins, the loser gets `404`/`409`). Audited as `admin.member.deactivated` (renamed from `membership.removed`). Same `membership-write` limit. |
+| `GET /api/organizations/{id}/audit-events?from&to&cursor&pageSize` | — | `200 { from, to, items: [{ at, action, targetType, targetId, actorUserId }], nextCursor }` | OrganizationAdmin only (Recruiter, other org, inactive org → `404`). `from`/`to` are ISO-8601 with an EXPLICIT offset (`Z`/`±HH:MM`, else `400`); default window = the last 90 days ending now; `from <= to`; window ≤ 90 days. `pageSize` 1-50 (default 25). Newest first, keyset `(at, id)`; `cursor` is opaque, signed (HMAC bound to organization and window) and ≤ 128 chars: malformed, tampered or reused with another organization/window → `400`. Any other query parameter → `400`. Only allowlisted ORGANIZATIONAL actions of this organization are returned (never `auth.*`, `candidate.*`, `retention.*`, `storage.*` or candidate-side events), never an IP or free text, and never events about the caller's own application. Each successful request writes ONE `admin.audit.read` (target = the organization, never the cursor). `no-store`; rate limit `audit-read` 60/min user + 120/min IP; 5 s timeout. |
 
 ## Health and throttling
 
@@ -428,3 +429,8 @@ Types and recipients: `StageChanged` (candidate, only when the destination stage
 | `invitations-accept` | accept | 10/minute | 30/minute |
 | `notifications-read` | inbox, preferences read | 120/minute | 360/minute |
 | `notifications-write` | mark read, preferences write | 60/minute | 180/minute |
+
+
+### M8 audit action names (organizational allowlist for `GET /audit-events`)
+
+`organization.created`, `admin.member.role_changed`, `admin.member.deactivated`, `admin.audit.read`, `invitation.created|revoked|accepted`, `interview.created|rescheduled`, `application.resume.downloaded`, `assessment.questionnaire.created|archived`, `assessment.version.created|updated|discarded`, `assessment.assigned|cancelled|answers.read`, `evaluation.created|updated`, `note.created|updated|deleted`. The earlier names `membership.role_changed` / `membership.removed` were renamed to `admin.member.*` (events already stored under the old names are not readable through the endpoint).
