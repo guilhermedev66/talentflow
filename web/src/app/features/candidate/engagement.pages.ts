@@ -394,6 +394,7 @@ export class PrivacyPage {
   }
 
   private fail(error: unknown): void {
+    this.clearPassword();
     this.error.set(error instanceof ApiError && error.kind === 'unauthorized' ? t('candidate.priv.wrong_password') : describeError(error));
     this.busy.set(false);
   }

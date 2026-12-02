@@ -1,7 +1,8 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpContext } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, map } from 'rxjs';
 import { environment } from '../../environments/environment';
+import { SKIP_AUTH_RETRY } from '../core/http/http-tokens';
 import { CandidateProfile, DeletionRequest, ProfileInput, ResumeMeta, Versioned, ifMatch, versioned } from './candidate-types';
 
 const ME = `${environment.apiBaseUrl}/candidates/me`;
@@ -68,11 +69,15 @@ export class CandidateProfileApi {
 
   // Privacidade (senha so no corpo, nunca guardada)
   exportData(password: string): Observable<unknown> {
-    return this.http.post<unknown>(`${ME}/data-export`, { password });
+    return this.http.post<unknown>(`${ME}/data-export`, { password }, { context: new HttpContext().set(SKIP_AUTH_RETRY, true) });
   }
 
   requestDeletion(password: string): Observable<DeletionRequest> {
-    return this.http.post<DeletionRequest>(`${ME}/deletion-request`, { password });
+    return this.http.post<DeletionRequest>(
+      `${ME}/deletion-request`,
+      { password },
+      { context: new HttpContext().set(SKIP_AUTH_RETRY, true) },
+    );
   }
 
   cancelDeletion(): Observable<void> {

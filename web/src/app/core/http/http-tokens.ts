@@ -8,3 +8,6 @@ export const SKIP_AUTH = new HttpContextToken<boolean>(() => false);
 
 /** Evita laco: uma requisicao so e reenviada uma vez apos refresh. */
 export const AUTH_RETRIED = new HttpContextToken<boolean>(() => false);
+
+/** Endpoints que reautenticam por senha: 401 significa senha errada, nunca token vencido (sem refresh nem reenvio). */
+export const SKIP_AUTH_RETRY = new HttpContextToken<boolean>(() => false);

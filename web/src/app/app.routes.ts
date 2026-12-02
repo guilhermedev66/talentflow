@@ -11,7 +11,7 @@ export const routes: Routes = [
   { path: 'entrar', title: 'Entrar', loadComponent: () => import('./features/auth/login').then((m) => m.LoginPage) },
   { path: 'cadastro', title: 'Criar conta', loadComponent: () => import('./features/auth/register').then((m) => m.RegisterPage) },
   { path: 'confirmar-email', title: 'Confirmar e-mail', loadComponent: () => import('./features/auth/confirm-email').then((m) => m.ConfirmEmailPage) },
-  { path: 'aceitar-convite', title: 'Aceitar convite', canActivate: [authGuard], loadComponent: () => import('./features/admin/accept-invite').then((m) => m.AcceptInvitePage) },
+  { path: 'aceitar-convite', title: 'Aceitar convite', loadComponent: () => import('./features/admin/accept-invite').then((m) => m.AcceptInvitePage) },
   // Portal do candidato
   {
     path: 'candidato',

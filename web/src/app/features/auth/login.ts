@@ -62,6 +62,10 @@ export class LoginPage {
   /** Somente caminhos internos: evita open redirect via ?retorno=//evil.com. */
   private safeReturnUrl(): string {
     const target = this.route.snapshot.queryParamMap.get('retorno');
-    return target && target.startsWith('/') && !target.startsWith('//') && !target.includes('\\') ? target : '/';
+    if (!target || !target.startsWith('/') || target.startsWith('//')) return '/';
+    // Barra invertida, caracteres de controle e fragmento (pode carregar segredo) nao sao aceitos; evita laco em /entrar.
+    // eslint-disable-next-line no-control-regex
+    if (/[\\\u0000-\u001f\u007f#]/.test(target) || /^\/entrar(?:[/?]|$)/.test(target)) return '/';
+    return target;
   }
 }

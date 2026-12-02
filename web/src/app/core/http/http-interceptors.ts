@@ -10,7 +10,7 @@ import { Observable, catchError, switchMap, throwError } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { AuthService } from '../auth/auth.service';
 import { toApiError } from './api-error';
-import { AUTH_RETRIED, IF_MATCH, SKIP_AUTH } from './http-tokens';
+import { AUTH_RETRIED, IF_MATCH, SKIP_AUTH, SKIP_AUTH_RETRY } from './http-tokens';
 
 const ORG_ROUTE = /^\/organizations\/([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})(?:\/|$|\?)/;
 
@@ -59,7 +59,8 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
         error instanceof HttpErrorResponse &&
         error.status === 401 &&
         auth.accessToken() !== null &&
-        !req.context.get(AUTH_RETRIED)
+        !req.context.get(AUTH_RETRIED) &&
+        !req.context.get(SKIP_AUTH_RETRY)
       ) {
         return auth.refresh().pipe(
           switchMap(() => {

@@ -5,6 +5,7 @@ import { Observable, catchError, finalize, firstValueFrom, map, of, shareReplay,
 import { environment } from '../../../environments/environment';
 import { AuthResult, UserProfile } from '../../api/models';
 import { SKIP_AUTH } from '../http/http-tokens';
+import { OrgContext } from './org-context';
 import { TokenStore } from './token-store';
 
 const API = environment.apiBaseUrl;
@@ -16,6 +17,7 @@ export class AuthService {
   private readonly http = inject(HttpClient);
   private readonly router = inject(Router);
   private readonly store = inject(TokenStore);
+  private readonly orgContext = inject(OrgContext);
 
   /** Access token: SO em memoria. Nunca em storage, URL ou log. */
   private readonly token = signal<string | null>(null);
@@ -38,7 +40,7 @@ export class AuthService {
   async restore(): Promise<void> {
     if (!this.store.read()) return;
     try {
-      await firstValueFrom(this.refresh().pipe(switchMap(() => this.loadMe())));
+      await firstValueFrom(this.refresh({ redirectOnFailure: false }).pipe(switchMap(() => this.loadMe())));
     } catch {
       this.clearSession();
     }
@@ -48,13 +50,18 @@ export class AuthService {
     return this.http
       .post<AuthResult>(`${API}/auth/login`, { email, password }, { context: new HttpContext().set(SKIP_AUTH, true) })
       .pipe(
-        tap((result) => this.apply(result)),
+        tap((result) => {
+          // Troca de usuario na mesma instancia do SPA: nada do usuario anterior sobrevive.
+          if (this.user()?.id !== result.user?.id) this.orgContext.reset();
+          this.apply(result);
+        }),
         map((result) => result.user),
       );
   }
 
   /** Refresh unico em voo: chamadas concorrentes compartilham a MESMA requisicao (evita reuso do token rotacionado). */
-  refresh(): Observable<void> {
+  refresh(options: { redirectOnFailure?: boolean } = {}): Observable<void> {
+    const redirect = options.redirectOnFailure ?? true;
     if (this.inFlight) return this.inFlight;
     const refreshToken = this.store.read();
     if (!refreshToken) {
@@ -68,7 +75,7 @@ export class AuthService {
         map(() => undefined),
         catchError((error: unknown) => {
           this.clearSession();
-          void this.router.navigate(['/entrar'], { queryParams: { motivo: 'sessao-expirada' } });
+          if (redirect) void this.router.navigate(['/entrar'], { queryParams: { motivo: 'sessao-expirada' } });
           return throwError(() => error);
         }),
         finalize(() => (this.inFlight = null)),
@@ -77,21 +84,32 @@ export class AuthService {
     return this.inFlight;
   }
 
+  /** Encerra esta sessao: limpa memoria ANTES da rede e revoga no servidor sem refresh/reenvio. */
   logout(): Observable<void> {
+    return this.revoke('logout');
+  }
+
+  /** Revoga todas as familias de sessao do usuario (outros dispositivos incluidos). */
+  logoutAll(): Observable<void> {
+    return this.revoke('logout-all');
+  }
+
+  private revoke(endpoint: 'logout' | 'logout-all'): Observable<void> {
     const refreshToken = this.store.read();
-    const done = () => {
-      this.clearSession();
-      void this.router.navigate(['/']);
-    };
-    if (!refreshToken) {
-      done();
-      return of(undefined);
-    }
-    return this.http.post<void>(`${API}/auth/logout`, { refreshToken }).pipe(
-      catchError(() => of(undefined)),
-      map(() => undefined),
-      finalize(done),
-    );
+    const accessToken = this.token();
+    this.clearSession();
+    void this.router.navigate(['/']);
+    if (!accessToken) return of(undefined);
+    return this.http
+      .post<void>(
+        `${API}/auth/${endpoint}`,
+        endpoint === 'logout' ? { refreshToken } : {},
+        { context: new HttpContext().set(SKIP_AUTH, true), headers: { Authorization: `Bearer ${accessToken}` } },
+      )
+      .pipe(
+        catchError(() => of(undefined)),
+        map(() => undefined),
+      );
   }
 
   private loadMe(): Observable<void> {
@@ -113,5 +131,6 @@ export class AuthService {
     this.expiresAt = 0;
     this.user.set(null);
     this.store.clear();
+    this.orgContext.reset();
   }
 }

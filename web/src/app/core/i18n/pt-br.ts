@@ -9,6 +9,7 @@ export const PT_BR = {
   'nav.login': 'Entrar',
   'nav.register': 'Criar conta',
   'nav.logout': 'Sair',
+  'nav.logoutAll': 'Sair de todos os dispositivos',
   'nav.skip': 'Pular para o conteudo',
   'common.loading': 'Carregando…',
   'common.retry': 'Tentar novamente',

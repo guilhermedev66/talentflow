@@ -7,7 +7,7 @@ import { OrgContext } from './org-context';
 export const authGuard: CanActivateFn = (_route, state) => {
   const auth = inject(AuthService);
   if (auth.isAuthenticated()) return true;
-  return inject(Router).createUrlTree(['/entrar'], { queryParams: { retorno: state.url } });
+  return inject(Router).createUrlTree(['/entrar'], { queryParams: { retorno: state.url.split('#')[0] } });
 };
 
 /** Portal do candidato: role global Candidate. */
