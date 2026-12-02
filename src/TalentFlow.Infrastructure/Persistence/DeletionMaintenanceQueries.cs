@@ -128,8 +128,13 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
         var retainUntil = now.AddMonths(retentionMonths);
         await db.Applications.IgnoreQueryFilters().Where(a => a.OrganizationId == orgId && a.RetainUntil == null)
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.RetainUntil, retainUntil), ct);
-        await db.AssessmentAssignments.IgnoreQueryFilters().Where(a => a.OrganizationId == orgId &&
+        var openAssignmentIds = db.AssessmentAssignments.IgnoreQueryFilters().Where(a => a.OrganizationId == orgId &&
                 (a.Status == AssignmentStatus.Pending || a.Status == AssignmentStatus.InProgress))
+            .Select(a => a.Id);
+        var draftAnswerIds = db.AssessmentAnswers.IgnoreQueryFilters().Where(a => openAssignmentIds.Contains(a.AssignmentId)).Select(a => a.Id);
+        await db.AssessmentAnswerOptions.IgnoreQueryFilters().Where(o => draftAnswerIds.Contains(o.AnswerId)).ExecuteDeleteAsync(ct);
+        await db.AssessmentAnswers.IgnoreQueryFilters().Where(a => openAssignmentIds.Contains(a.AssignmentId)).ExecuteDeleteAsync(ct);
+        await db.AssessmentAssignments.IgnoreQueryFilters().Where(a => openAssignmentIds.Contains(a.Id))
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AssignmentStatus.Cancelled).SetProperty(a => a.CancelledAt, now), ct);
         await db.InterviewSlots.IgnoreQueryFilters().Where(s => s.OrganizationId == orgId && s.IsActive)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsActive, false), ct);
@@ -199,14 +204,15 @@ public sealed class DeletionMaintenanceQueries(ApplicationDbContext db)
         await db.JobFavorites.Where(x => x.CandidateUserId == userId).ExecuteDeleteAsync(ct);
         await db.NotificationPreferences.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);
         await db.Notifications.Where(x => x.RecipientUserId == userId).ExecuteDeleteAsync(ct);
-        if (!string.IsNullOrWhiteSpace(normalizedEmail))
-        {
-            var placeholder = "DELETED-" + userId.ToString("N").ToUpperInvariant() + "@DELETED.INVALID";
-            var display = "deleted-" + userId.ToString("N") + "@deleted.invalid";
-            await db.OrganizationInvitations.IgnoreQueryFilters().Where(i => i.NormalizedEmail == normalizedEmail || i.AcceptedByUserId == userId)
-                .ExecuteUpdateAsync(s => s.SetProperty(i => i.Email, display).SetProperty(i => i.NormalizedEmail, placeholder)
-                    .SetProperty(i => i.Status, InvitationStatus.Revoked).SetProperty(i => i.RevokedAt, now), ct);
-        }
+        var placeholder = "DELETED-" + userId.ToString("N").ToUpperInvariant() + "@DELETED.INVALID";
+        var display = "deleted-" + userId.ToString("N") + "@deleted.invalid";
+        var subjectInvitations = db.OrganizationInvitations.IgnoreQueryFilters()
+            .Where(i => i.AcceptedByUserId == userId || (normalizedEmail != null && i.NormalizedEmail == normalizedEmail));
+        await subjectInvitations.Where(i => i.Status == InvitationStatus.Pending)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.Email, display).SetProperty(i => i.NormalizedEmail, placeholder)
+                .SetProperty(i => i.Status, InvitationStatus.Revoked).SetProperty(i => i.RevokedAt, now), ct);
+        await subjectInvitations.Where(i => i.Status != InvitationStatus.Pending)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.Email, display).SetProperty(i => i.NormalizedEmail, placeholder), ct);
         await db.UserClaims.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);
         await db.UserLogins.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);
         await db.UserTokens.Where(x => x.UserId == userId).ExecuteDeleteAsync(ct);

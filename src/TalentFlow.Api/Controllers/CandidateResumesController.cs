@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Net.Http.Headers;
 using Microsoft.EntityFrameworkCore;
 using TalentFlow.Application.Candidates;
+using TalentFlow.Domain;
 using TalentFlow.Domain.Candidates;
 using TalentFlow.Infrastructure.Persistence;
 
@@ -11,7 +12,7 @@ namespace TalentFlow.Api.Controllers;
 
 [Route("api/candidates/me/resumes")]
 public sealed class CandidateResumesController(ApplicationDbContext db, TimeProvider time, IFileStorage storage, IMalwareScanner scanner,
-    CandidateApplicationQueries applicationQueries, TalentFlow.Infrastructure.Persistence.RetentionMaintenanceQueries retentionQueries)
+    TalentFlow.Infrastructure.Persistence.RetentionMaintenanceQueries retentionQueries)
     : CandidateControllerBase(db, time)
 {
     // 5 MB payload + 64 KB of multipart overhead.
@@ -132,7 +133,12 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
             if (await stream.ReadAsync(new byte[1], ct) != 0
                 || !string.Equals(Convert.ToHexString(SHA256.HashData(buffer)), resume.Sha256, StringComparison.OrdinalIgnoreCase)) return Missing();
         }
-        catch (TalentFlow.Infrastructure.Storage.StorageException) { return Missing(); }
+        catch (TalentFlow.Infrastructure.Storage.StorageException)
+        {
+            Db.AuditEvents.Add(new AuditEvent(Time.GetUtcNow(), UserId(), null, "storage.key_or_format_error", "ResumeFile", resume.Id.ToString(), null));
+            await Db.SaveChangesAsync(ct);
+            return Missing();
+        }
 
         var disposition = new ContentDispositionHeaderValue("attachment") { FileName = resume.DownloadFileName };
         Response.Headers[HeaderNames.ContentDisposition] = disposition.ToString();
@@ -157,12 +163,13 @@ public sealed class CandidateResumesController(ApplicationDbContext db, TimeProv
         var key = resume.StorageKey;
         resume.Delete(Time.GetUtcNow());
         Audit("candidate.resume.deleted", "ResumeFile", resume.Id.ToString());
+        // Any application row, even past RetainUntil, holds the Restrict FK until RetentionPurger deletes it.
+        var referenced = await retentionQueries.HasAnyApplicationReferenceAsync(resume.Id, ct);
+        var purgeNow = Time.GetUtcNow();
+        if (!referenced) resume.MarkPurgePending(purgeNow + TimeSpan.FromMinutes(5));
         await Db.SaveChangesAsync(ct);
-        // Re-verify retention while still holding the lock: no new application can reference this resume after this point.
-        var retained = await applicationQueries.IsResumeRetainedAsync(resume.Id, Time.GetUtcNow(), ct);
-        if (!retained) resume.MarkPurgePending(Time.GetUtcNow() + TimeSpan.FromMinutes(5));
         await tx.CommitAsync(ct);
-        if (!retained)
+        if (!referenced)
         {
             try
             {

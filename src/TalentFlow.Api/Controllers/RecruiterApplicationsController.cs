@@ -164,7 +164,13 @@ public sealed class RecruiterApplicationsController(ApplicationDbContext db, Tim
                 || !string.Equals(actual, resume.ScannedSha256, StringComparison.OrdinalIgnoreCase))
                 return NotAvailable();
         }
-        catch (StorageException) { return NotAvailable(); }
+        catch (StorageException)
+        {
+            db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "storage.key_or_format_error", "ResumeFile", resume.Id.ToString(), null));
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateException) { return Problem(statusCode: StatusCodes.Status500InternalServerError, title: "The request could not be completed."); }
+            return NotAvailable();
+        }
 
         db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), UserId(), orgId, "application.resume.downloaded", "Application", app.Id.ToString(),
             HttpContext.Connection.RemoteIpAddress?.ToString()));

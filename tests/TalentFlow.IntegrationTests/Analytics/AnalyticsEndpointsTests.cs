@@ -158,9 +158,11 @@ public sealed class AnalyticsEndpointsTests(PostgresFixture postgres) : Intervie
         Assert.Equal(HttpStatusCode.OK, funnelRes.StatusCode);
         AssertNoStore(funnelRes);
         var (funnel, funnelRaw) = await BodyAsync(funnelRes);
-        AssertVisible(funnel.GetProperty("applied"), 6);
-        AssertVisible(Stage(funnel, "Application").GetProperty("reached"), 6);
-        AssertVisible(Stage(funnel, "HR Interview").GetProperty("reached"), 6);
+        // M8-ADV-001: the zero cells (outcomes, untouched stages) sum to 0, so the complementary rule must hide the visible cells and the
+        // total too; otherwise "applied - visible = 0" would prove those cells are 0 rather than 1..4.
+        AssertHidden(funnel.GetProperty("applied"));
+        AssertHidden(Stage(funnel, "Application").GetProperty("reached"));
+        AssertVisible(Stage(funnel, "HR Interview").GetProperty("reached"), 6);   // hidden cells now add up to 6 (>= k): enough
         AssertHidden(Stage(funnel, "Resume Screening").GetProperty("reached"));
         AssertHidden(Stage(funnel, "Hired").GetProperty("reached"));
         AssertHidden(funnel.GetProperty("outcomes").GetProperty("rejected"));
@@ -186,8 +188,9 @@ public sealed class AnalyticsEndpointsTests(PostgresFixture postgres) : Intervie
         var admin = await FreshAsync(jobA.Admin);
 
         var (funnelA, _) = await BodyAsync(await GetAsync(admin, jobA.OrgId, $"jobs/{jobA.JobId}/funnel"));
-        AssertVisible(funnelA.GetProperty("applied"), 5);
-        AssertVisible(Stage(funnelA, "Application").GetProperty("reached"), 5);
+        // Job A has exactly five candidates, all zero elsewhere: the zero-sum complementary rule (M8-ADV-001) hides the derivable cells.
+        AssertHidden(funnelA.GetProperty("applied"));
+        AssertHidden(Stage(funnelA, "Application").GetProperty("reached"));
 
         var (funnelB, _) = await BodyAsync(await GetAsync(admin, jobA.OrgId, $"jobs/{jobB.JobId}/funnel"));
         AssertHidden(funnelB.GetProperty("applied"));
@@ -233,7 +236,7 @@ public sealed class AnalyticsEndpointsTests(PostgresFixture postgres) : Intervie
         var admin = await FreshAsync(job.Admin);
         var (all, _) = await BodyAsync(await GetAsync(admin, job.OrgId, "interviews"));
         AssertVisible(all.GetProperty("total"), 6);
-        AssertVisible(Cell(all, "Proposed"), 6);
+        AssertHidden(Cell(all, "Proposed"));       // M8-ADV-001: the other statuses are all 0, so the 6 is hidden too (total - 6 would prove them 0)
         AssertHidden(Cell(all, "Cancelled"));      // zero looks like 1..4
         AssertHidden(Cell(all, "Completed"));
 

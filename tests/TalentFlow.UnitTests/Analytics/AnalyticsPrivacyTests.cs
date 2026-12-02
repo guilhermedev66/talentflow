@@ -35,11 +35,20 @@ public class SuppressionTests
     }
 
     [Fact]
-    public void Zero_cells_alone_do_not_trigger_secondary_suppression()
+    public void Hidden_cells_that_are_all_zero_still_force_a_secondary_suppression()
     {
+        // M8-ADV-001: [0,0,12,15] total 27 would let total - visible prove the hidden cells are exactly 0 (distinguishing 0 from 1..4).
         var result = Suppression.Apply([0, 0, 12, 15], 27);
-        Assert.Equal([true, true, false, false], result.CellSuppressed);
+        Assert.Equal([true, true, true, false], result.CellSuppressed);
         Assert.False(result.TotalSuppressed);
+    }
+
+    [Fact]
+    public void Four_empty_statuses_with_five_in_one_do_not_reveal_that_the_rest_are_zero()
+    {
+        // M8-ADV-001 scenario: Proposed=5, four statuses 0, total 5. The 5 is hidden too, so the total no longer lets a reader prove the other four are 0.
+        var result = Suppression.Apply([5, 0, 0, 0, 0], 5);
+        Assert.Equal([true, true, true, true, true], result.CellSuppressed);
     }
 
     [Fact]

@@ -37,6 +37,9 @@ public sealed class DeletionExecutor(ApplicationDbContext db, DeletionMaintenanc
             {
                 await queries.KillSwitchAsync(claim.UserId, Guid.NewGuid().ToString("N"), now, ct);
                 await queries.UpdateRequestAsync(claim.RequestId, DataRequestStatus.Executing, "kill_switch", now + Lease, null, null, null, ct);
+                db.AuditEvents.Add(new AuditEvent(time.GetUtcNow(), claim.UserId, null,
+                    "candidate.deletion.execution_started", "DataRequest", claim.RequestId.ToString(), null));
+                await db.SaveChangesAsync(ct);
                 await tx.CommitAsync(ct);
             }
 
@@ -63,7 +66,7 @@ public sealed class DeletionExecutor(ApplicationDbContext db, DeletionMaintenanc
             }
 
             phase = "application_cleanup";
-            await queries.UpdateRequestAsync(claim.RequestId, DataRequestStatus.Executing, "memberships", null, null, null, null, ct);
+            await queries.UpdateRequestAsync(claim.RequestId, DataRequestStatus.Executing, "memberships", time.GetUtcNow() + Lease, null, null, null, ct);
             while (true)
             {
                 var applications = await queries.ApplicationsForUserAsync(claim.UserId, ct);
@@ -81,7 +84,7 @@ public sealed class DeletionExecutor(ApplicationDbContext db, DeletionMaintenanc
                 if (!await queries.HasApplicationsForUserAsync(claim.UserId, ct)) break;
             }
             phase = "resume_cleanup";
-            await queries.UpdateRequestAsync(claim.RequestId, DataRequestStatus.Executing, "applications", null, null, null, null, ct);
+            await queries.UpdateRequestAsync(claim.RequestId, DataRequestStatus.Executing, "applications", time.GetUtcNow() + Lease, null, null, null, ct);
 
             var normalizedEmail = await queries.GetNormalizedEmailAsync(claim.UserId, ct);
             await queries.DisableParticipantSlotsAsync(claim.UserId, now, ct);
@@ -127,12 +130,24 @@ public sealed class DeletionExecutor(ApplicationDbContext db, DeletionMaintenanc
             phase = "account_anonymization";
             var randomPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(48));
             var passwordHash = new PasswordHasher<ApplicationUser>().HashPassword(new ApplicationUser { Id = claim.UserId }, randomPassword);
-            await queries.AnonymizeAccountAsync(claim.UserId, Guid.NewGuid().ToString("N"), passwordHash, ct);
-            await queries.UpdateRequestAsync(claim.RequestId, DataRequestStatus.Completed, "completed", null, null, null, time.GetUtcNow(), ct);
+            await using (var tx = await db.Database.BeginTransactionAsync(ct))
+            {
+                var completedAt = time.GetUtcNow();
+                await queries.AnonymizeAccountAsync(claim.UserId, Guid.NewGuid().ToString("N"), passwordHash, ct);
+                await queries.UpdateRequestAsync(claim.RequestId, DataRequestStatus.Completed, "completed", null, null, null, completedAt, ct);
+                db.AuditEvents.Add(new AuditEvent(completedAt, claim.UserId, null,
+                    "candidate.deletion.execution_completed", "DataRequest", claim.RequestId.ToString(), null));
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception e)
         {
+            foreach (var entry in db.ChangeTracker.Entries<AuditEvent>().Where(entry => entry.State == EntityState.Added
+                         && entry.Entity.Action == "candidate.deletion.execution_completed"
+                         && entry.Entity.TargetId == claim.RequestId.ToString()).ToList())
+                entry.State = EntityState.Detached;
             var code = e is StorageException se ? se.Code switch
             {
                 "storage_key_error" => "storage_key_error",

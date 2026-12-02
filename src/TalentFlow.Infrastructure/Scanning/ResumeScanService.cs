@@ -3,7 +3,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TalentFlow.Application.Candidates;
+using TalentFlow.Domain;
 using TalentFlow.Infrastructure.Persistence;
+using TalentFlow.Infrastructure.Storage;
 
 namespace TalentFlow.Infrastructure.Scanning;
 
@@ -37,6 +39,7 @@ public sealed class ResumeScanService(IServiceScopeFactory scopes, IMalwareScann
     {
         using var scope = scopes.CreateScope();
         var queries = scope.ServiceProvider.GetRequiredService<CandidateApplicationQueries>();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var nowForBackoff = time.GetUtcNow();
         var due = (await queries.PendingScanIdsAsync(50, ct)).Where(id => !_retryAfter.TryGetValue(id, out var at) || at <= nowForBackoff).Take(10).ToList();
         foreach (var id in due)
@@ -44,9 +47,19 @@ public sealed class ResumeScanService(IServiceScopeFactory scopes, IMalwareScann
             var target = await queries.ScanTargetAsync(id, ct);
             if (target is null) { _retryAfter.Remove(id); continue; }
             byte[]? bytes = null;
-            await using (var stream = await storage.OpenReadAsync(target.StorageKey, ct))
+            try
             {
+                await using var stream = await storage.OpenReadAsync(target.StorageKey, ct);
                 if (stream is not null) bytes = await ReadBoundedAsync(stream, ct);
+            }
+            catch (StorageException)
+            {
+                var failedAt = time.GetUtcNow();
+                await queries.RecordScanAsync(id, null, null, failedAt, ct);
+                Backoff(id, target.Attempts);
+                db.AuditEvents.Add(new AuditEvent(failedAt, null, null, "storage.key_or_format_error", "ResumeFile", id.ToString(), null));
+                await db.SaveChangesAsync(ct);
+                continue;
             }
             if (bytes is null) { await queries.RecordScanAsync(id, null, null, time.GetUtcNow(), ct); Backoff(id, target.Attempts); continue; }   // missing/oversized: counts a failure
 

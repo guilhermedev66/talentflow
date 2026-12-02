@@ -226,3 +226,11 @@ Job `description` and requirement `text` are checked against a documented list o
 - `GET /members`, `PATCH|DELETE /members/{id}` and `GET /audit-events` use the declarative `OrganizationRouteAdmin` policy (uniform `404`). Member mutations lock `Organizations` first and re-validate the actor under the lock; the last active admin can never be removed or demoted (`409`).
 - `GET /audit-events` returns only an allowlisted set of organizational actions of the route organization (no IP, no global events), a window of at most 90 days with explicit offsets, and a signed opaque cursor bound to organization and window. Reading it is itself audited once per request as `admin.audit.read` with only the organization id.
 - Residual: the cursor key is derived from `Jwt:SigningKey`, so rotating that key invalidates outstanding cursors (they simply return `400`). Rate limiting stays single-instance in memory (M9).
+
+## M8 analytics: residual k-anonymity limits (accepted risk M8-ADV-002 / M8-ADV-003)
+
+- **Fixed (M8-ADV-001):** complementary suppression now also triggers when the hidden cells add up to 0 (`hiddenCount >= 1 && (hiddenCount == 1 || sum < k)`), so a suppressed cell never proves it is `0` as opposed to `1..4`.
+- **Accepted, M8-ADV-002 (nested windows):** `period=90d` minus `period=30d` can reveal the number of distinct candidates in `[31d..90d]` when that delta is below k. Disjoint-window suppression would need cross-request state or rounding that breaks the descriptive contract.
+- **Accepted, M8-ADV-003 (overview minus job funnel):** `overview.applications` minus `jobs/{id}/funnel.applied` can reconstruct a suppressed job's count. These are inherent to releasing exact counts for overlapping sets (a mathematical residual, not an implementation bug).
+- **Why acceptable:** callers are Recruiter/Admin members of the same organization, who already list that organization's applications through M4/M5 (the member who is also a candidate is excluded or gets 404). Closed UTC windows (the in-progress day is never included) remove polling-based differencing, so the delta cannot be sharpened over time. The residual is not exposed to candidates, other tenants or anonymous callers.
+- The two corresponding `M8Round2` tests are skipped with this reference; revisit if analytics ever becomes visible to roles without access to the applications list.

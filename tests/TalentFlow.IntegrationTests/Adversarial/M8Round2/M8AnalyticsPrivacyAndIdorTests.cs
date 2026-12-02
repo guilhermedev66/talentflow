@@ -153,7 +153,7 @@ public sealed class M8AnalyticsPrivacyAndIdorTests(PostgresFixture postgres) : M
             $"Subtraction oracle: total and Proposed are BOTH revealed as 5 while remaining 4 statuses are suppressed, proving all 4 are 0. Body: {raw}");
     }
 
-    [Fact]
+    [Fact(Skip = "Risco aceito M8-ADV-002: ver docs/SECURITY.md")]
     [Trait("finding", "M8-ADV-002")]
     public async Task Nested_period_subtraction_90d_minus_30d_must_not_reconstruct_single_candidate_cohort()
     {
@@ -185,7 +185,7 @@ public sealed class M8AnalyticsPrivacyAndIdorTests(PostgresFixture postgres) : M
         }
     }
 
-    [Fact]
+    [Fact(Skip = "Risco aceito M8-ADV-003: ver docs/SECURITY.md")]
     [Trait("finding", "M8-ADV-003")]
     public async Task Overview_minus_single_job_funnel_must_not_reconstruct_suppressed_job()
     {

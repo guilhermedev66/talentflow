@@ -44,7 +44,7 @@ public static class Suppression
     /// <summary>
     /// Primary rule: a cell with fewer than k distinct candidates (0 included) is hidden, so 0 and 1..k-1 look the same.
     /// Complementary rule (a revealed total would let the reader subtract): when exactly one cell is hidden, or the hidden cells add up to
-    /// 1..k-1, the smallest still-visible cell is hidden too, repeating until neither condition holds or nothing visible is left; if the
+    /// 0..k-1 (a zero sum would prove every hidden cell is 0, so 0 must not be told apart from 1..k-1), the smallest still-visible cell is hidden too, repeating until neither condition holds or nothing visible is left; if the
     /// condition still holds with a visible total, the total is hidden as well. <paramref name="counts"/> are distinct-candidate counts.
     /// </summary>
     public static SuppressionResult Apply(IReadOnlyList<int> counts, int? total, int k = AnalyticsPrivacy.MinDistinctCandidates)
@@ -57,7 +57,7 @@ public static class Suppression
             hiddenCount = 0; sum = 0;
             for (var i = 0; i < hidden.Length; i++)
                 if (hidden[i]) { hiddenCount++; sum += counts[i]; }
-            return hiddenCount == 1 || (sum > 0 && sum < k);
+            return hiddenCount >= 1 && (hiddenCount == 1 || sum < k);
         }
 
         while (Leaks(out _, out _))
