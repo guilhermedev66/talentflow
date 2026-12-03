@@ -12,7 +12,7 @@ Estados: QUEUED · RUNNING · REVIEW · COMPLETED · FAILED · BLOCKED · RATE_L
 | M9-CI | Orquestrador | job ClamAV real no CI; docs dos testes ignorados | .github/workflows, docs | CI verde | COMPLETED | Actions 4/4 verdes em 5d9a6b3 (build+testes, gitleaks, dependências, ClamAV+Mailpit reais) |
 | M9-GATE | Orquestrador | suíte 2x limpa, review do diff, commit/push, Actions | — | verde | COMPLETED | M9 PASS com ressalvas |
 | M10 | vários | Angular Foundation | web/ | build+lint+testes+E2E | COMPLETED | PASS com ressalvas (ROADMAP) |
-| M11 | Orquestrador + Antigravity | Final gate + FRONTEND_HANDOFF.md | docs | | RUNNING | handoff e matriz escritos; falta smoke local, E2E ampliado e CI do E2E |
+| M11 | Orquestrador + Antigravity | Final gate + FRONTEND_HANDOFF.md | docs | | COMPLETED | escopo autônomo concluído; bloqueios humanos em M11_FINAL_GATE §3 |
 | M9-REV | Antigravity | revisão de código/segurança do M9 | docs/security/M9_CODE_REVIEW.md, Adversarial/M9Round2 | 0 BLOCKER/IMPORTANT após correções | COMPLETED | PASS 0/0 |
 | M10-A | Claude Frontend | spec + scaffold Angular em web/ | docs/M10_SPEC.md, web/ | build/test/lint verdes | RUNNING | |
 | M9-FIX | Claude Fallback | corrigir M9_CODE_REVIEW B1,B2,I1-I5 | src/Infrastructure/Email, DeletionExecutor, Program.cs | M9Round2 14/14 | COMPLETED | |
@@ -29,9 +29,9 @@ Estados: QUEUED · RUNNING · REVIEW · COMPLETED · FAILED · BLOCKED · RATE_L
 | M10-E2E-FIX | Codex Backend | runner E2E portátil (sem rg, migrations por SQL) e execução real | scripts/e2e, docs/E2E.md | Playwright passed real | COMPLETED | 15:02 |
 | M11-SMOKE | Codex Backend | script local de Production Security Smoke Test (S1-S13) | scripts/smoke/, docs/SMOKE.md | relatório real PASS/FAIL | COMPLETED | run-local.sh executado em Staging local: PASS 5 (S1,S2,S8,S10,S11), FAIL 0, NOT RUN 8 (S3-S7,S9,S12,S13: faltam fixtures/proxy/browser; cobertos por testes automatizados) |
 | M11-E2E | Antigravity | E2E ampliado (admin, convites, avaliações, entrevistas, LGPD) | web/e2e/ novos | run.sh verde | COMPLETED | 5/5 duas rodadas; bug real corrigido (questionário texto) |
-| M11-E2E-CI | Claude Backend Fallback | job e2e no CI + run.sh em Linux | ci.yml, scripts/e2e/run.sh, docs/E2E.md | Actions verde | REVIEW | aguardando Actions |
+| M11-E2E-CI | Claude Backend Fallback | job e2e no CI + run.sh em Linux | ci.yml, scripts/e2e/run.sh, docs/E2E.md | Actions verde | COMPLETED | job e2e verde no CI |
 | CI-FIX | Orquestrador | job real-services (E2E_POSTGRES_PASSWORD) + unit ClamAV | ci.yml | CI verde | COMPLETED | 5/5 verde em b99c948 |
-| M11-SMOKE-2 | Antigravity | fixtures S3-S7,S9,S12,S13 no smoke local | scripts/smoke, docs/SMOKE* | PASS/FAIL reais | RUNNING | 2026-12-03 |
-| M11-OPT | Codex QA | triagem read-only OPTIONAL M9/M10 | scratchpad | tabela corrigir/aceitar | RUNNING | 2026-12-03 |
+| M11-SMOKE-2 | Antigravity | fixtures S3-S7,S9,S12,S13 no smoke local | scripts/smoke, docs/SMOKE* | PASS/FAIL reais | COMPLETED | 10 PASS, 0 FAIL, 3 NOT RUN |
+| M11-OPT | Codex QA | triagem read-only OPTIONAL M9/M10 | scratchpad | tabela corrigir/aceitar | COMPLETED | 6 corrigidos, 5 aceitos |
 | M11-OPT-BE | Claude Fallback | O4/O5 M9 por TDD | src/, tests/ | suites verdes | COMPLETED | O4 purge retry, O5 guarda token; integração 584 |
-| M11-OPT-CFG | Antigravity | O1-O3 M9 + O4 M10 | .gitleaks.toml, ci.yml, compose, web/src | CI verde | REVIEW | aguardando CI |
+| M11-OPT-CFG | Antigravity | O1-O3 M9 + O4 M10 | .gitleaks.toml, ci.yml, compose, web/src | CI verde | COMPLETED | CI 6/6 |

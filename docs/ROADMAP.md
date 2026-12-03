@@ -161,3 +161,6 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 ## Checkpoint M11 (2026-12-03 ~05:00)
 - CI 6/6 verde em `HEAD` (build+testes, gitleaks, dependências, Angular, ClamAV+Mailpit reais, Playwright E2E novo job). E2E ampliado: 5 testes (portal, admin/convites/analytics, avaliações/entrevistas, LGPD) 2 rodadas limpas; bug real achado e corrigido (questão de texto invalidava o formulário de questionário). Frontend: lint limpo, 71 testes. .NET: 9 + 594 (+2 skip) + 577 (+8 skip), sem mudança em `src/`.
 - Pendente: execução real do smoke local (`scripts/smoke`, em andamento por Antigravity), decisão sobre OPTIONAL M9-CR-O1..O6 / M10 O3–O7, atualização da matriz `M11_FINAL_GATE.md`. NOT RUN permanece: SMTP real, KMS/object storage, rate limit distribuído, deploy/URLs reais.
+
+## M11 — estado final do escopo autônomo (2026-12-03)
+- Escopo autorizado até o M11 concluído e validado no que é possível sem humano: CI 6/6, E2E 5/5, smoke local 10 PASS/0 FAIL, OPTIONAL fechados ou aceitos, matriz atualizada (`docs/M11_FINAL_GATE.md` §4). Veredito: **não aprovado para produção** até os bloqueios humanos da §3 (inalterados). M12 e deploy NÃO iniciados (exigem autorização).

@@ -73,3 +73,15 @@ Nenhum agente pode substituir ou simular estes passos — todos exigem decisão,
 4. **Branch protection e governança do repositório GitHub:** ativar branch protection em `main` no GitHub (`guilhermedev66/talentflow`) exigindo PR revisado e os 5 jobs obrigatórios de `.github/workflows/ci.yml` verdes, além de adicionar `gitleaks` sobre `web/dist/` e decidir sobre o e-mail pessoal já presente no histórico git (`docs/ROADMAP.md:147-148`).
 5. **Infraestrutura, deploy, reverse proxy e smoke test real:** provisionar PostgreSQL 17 gerenciado (com backup automático + rotina periódica de `restore-check` fora do host), daemon ClamAV isolado em rede privada, reverse proxy HTTPS com `Proxy:Mode=ReverseProxy`, CIDRs reais em `KnownProxies`/`KnownIPNetworks`, `AllowedHosts` explícito, cabeçalhos CSP/HSTS para o SPA estático (`docs/M10_SPEC.md:67`), executar migrations controladas (`dotnet ef database update`), rodar o **Production Security Smoke Test** (seção 2) contra Staging e Production e verificar as URLs reais.
 6. **Fechamento técnico imediato no repositório + decisões de produto:** concluir o E2E Playwright (`M10-E2E-FIX`), aplicar identidade visual definitiva com o **Orca** (`docs/FRONTEND_HANDOFF.md`), commitar/dar push para confirmar CI verde em `HEAD`, decidir formalmente sobre (i) vagas afirmativas PCD na heurística de termos sensíveis (`docs/ROADMAP.md:62, 98`), (ii) persistência de sessão entre reloads via cookie `HttpOnly` no backend (`docs/M10_SPEC.md:57`) e (iii) revisão jurídica formal de conformidade LGPD.
+
+---
+
+## 4. Atualização de evidência (2026-12-03, HEAD `60b5559`)
+
+- **#1 CI verde:** PASS. 6/6 jobs verdes no Actions em `60b5559` (build+testes com gate de migrations pendentes, gitleaks com allowlist por linha, dependências com falha em erro de restore, Angular, ClamAV+Mailpit reais com exigência de total > 0, Playwright E2E novo).
+- **#18 Frontend / E2E:** E2E ampliado para 5 testes (portal, admin/convites/analytics, avaliações/entrevistas, LGPD), 2 rodadas limpas local e verde no CI. Bug real encontrado e corrigido (questão de texto invalidava o formulário de questionário). Lint limpo, 73 testes de unidade.
+- **Smoke local (Staging, API própria, dados descartáveis):** `scripts/smoke/run-local.sh`, relatório em `docs/SMOKE_REPORT_LOCAL.md`: 10 PASS, 0 FAIL, 3 NOT RUN (S3 e-mail real/entrega externa, S9 HTTPS/HSTS/proxy real, S12 storage/console de navegador). Contra Staging/Production reais continua **NOT RUN** (#19).
+- **OPTIONAL fechados:** M9-CR-O1..O5 e M10 O4. Aceitos com justificativa: M9-CR-O6 (restore com decrypt real e smoke pós-restore dependem de infraestrutura gerenciada), M10 O7 (CSP do host estático pertence ao proxy/hospedagem ainda não escolhidos); M10 O3/O5/O6 já estavam corrigidos.
+- **Testes .NET:** Architecture 9, Unit 594 (+2 skip), Integration 584 (+8 skip), build 0 avisos.
+- **#20 Git limpo:** PASS após este commit.
+- **Segue NOT RUN / bloqueio humano:** seção 3 inalterada (SMTP real + SPF/DKIM/DMARC, KMS/object storage, rate limit distribuído, branch protection, deploy e URLs reais, identidade visual Orca, decisões de produto/LGPD jurídica).
