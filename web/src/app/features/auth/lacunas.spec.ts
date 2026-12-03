@@ -32,7 +32,7 @@ describe('lacunas front', () => {
     expect(await (a.loadComponent as () => Promise<unknown>)()).toBe(await (b.loadComponent as () => Promise<unknown>)());
 
     const router = TestBed.inject(Router);
-    await router.navigateByUrl('/accept-invitation#token=conviteSegredo123');
+    await router.navigateByUrl('/accept-invitation#token=placeholder');
     expect(router.url).not.toContain('retorno');
     expect(router.parseUrl(router.url).queryParams).toEqual({});
     expect(router.url.split('#')[0]).toBe('/accept-invitation');
