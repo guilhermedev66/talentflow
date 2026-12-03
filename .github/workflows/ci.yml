@@ -84,6 +84,7 @@ jobs:
     env:
       # Throwaway value only to satisfy compose interpolation; the db service is not started in this job.
       POSTGRES_PASSWORD: ci-only-not-a-secret
+      E2E_POSTGRES_PASSWORD: ci-only-not-a-secret
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
