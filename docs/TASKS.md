@@ -31,3 +31,5 @@ Estados: QUEUED · RUNNING · REVIEW · COMPLETED · FAILED · BLOCKED · RATE_L
 | M11-E2E | Antigravity | E2E ampliado (admin, convites, avaliações, entrevistas, LGPD) | web/e2e/ novos | run.sh verde | COMPLETED | 5/5 duas rodadas; bug real corrigido (questionário texto) |
 | M11-E2E-CI | Claude Backend Fallback | job e2e no CI + run.sh em Linux | ci.yml, scripts/e2e/run.sh, docs/E2E.md | Actions verde | REVIEW | aguardando Actions |
 | CI-FIX | Orquestrador | job real-services (E2E_POSTGRES_PASSWORD) + unit ClamAV | ci.yml | CI verde | COMPLETED | 5/5 verde em b99c948 |
+| M11-SMOKE-2 | Antigravity | fixtures S3-S7,S9,S12,S13 no smoke local | scripts/smoke, docs/SMOKE* | PASS/FAIL reais | RUNNING | 2026-12-03 |
+| M11-OPT | Codex QA | triagem read-only OPTIONAL M9/M10 | scratchpad | tabela corrigir/aceitar | RUNNING | 2026-12-03 |

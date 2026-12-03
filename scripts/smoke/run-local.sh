@@ -3,15 +3,17 @@ set -Eeuo pipefail
 set -m
 umask 077
 
-# Local Staging runner for scripts/smoke/smoke.sh (M11-SMOKE-RUN).
-# Reuses the isolated ephemeral db-e2e + Mailpit lifecycle from scripts/e2e/run.sh,
+# Local Staging runner for scripts/smoke/smoke.sh (M11-SMOKE-RUN / M11-SMOKE-2).
+# Reuses the isolated ephemeral db-e2e + Mailpit (+ optional ClamAV) lifecycle from scripts/e2e/run.sh,
 # starts the prebuilt API strictly in ASPNETCORE_ENVIRONMENT=Staging (no .NET build/test),
-# seeds minimal disposable fixtures, runs smoke.sh, and tears down all ephemeral resources.
+# seeds minimal disposable fixtures through the real API, optionally serves the prebuilt static SPA
+# bundle for static-only S12 checks, executes smoke.sh, and tears down all ephemeral resources.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUN_ID="$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
 TMP_DIR="$(mktemp -d "$ROOT_DIR/.smoke-run-${RUN_ID}.XXXXXX")"
 SMOKE_API_PORT="${SMOKE_API_PORT:-5036}"
+SMOKE_WEB_PORT="${SMOKE_WEB_PORT:-4299}"
 SMOKE_BASE_URL="http://127.0.0.1:${SMOKE_API_PORT}"
 SMOKE_REPORT_OUT="${SMOKE_REPORT:-${TMPDIR:-/tmp}/talentflow-smoke-local-$(date -u +%Y%m%dT%H%M%SZ).md}"
 
@@ -32,10 +34,13 @@ fi
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-talentflow}"
 
 API_PID=""
+WEB_PID=""
 DB_STARTED=0
 MAILPIT_STARTED=0
+CLAMAV_STARTED=0
 E2E_NETWORK_STARTED=0
 API_LOG="$TMP_DIR/api.log"
+WEB_LOG="$TMP_DIR/web.log"
 DB_CONTAINER=""
 
 RUN_SECRETS="$(python3 - <<'PY'
@@ -57,7 +62,7 @@ DB_CONNECTION="Host=127.0.0.1;Port=55432;Database=talentflow_e2e;Username=talent
 export E2E_POSTGRES_PASSWORD
 export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-smoke-compose-parse-${RUN_ID}}"
 
-compose() { "$DOCKER_COMMAND" compose --profile e2e --profile mail "$@" </dev/null; }
+compose() { "$DOCKER_COMMAND" compose --profile e2e --profile mail --profile scan "$@" </dev/null; }
 fail() { printf 'Smoke local runner: %s\n' "$*" >&2; exit 1; }
 port_open() { ( : > "/dev/tcp/127.0.0.1/$1" ) >/dev/null 2>&1; }
 
@@ -73,10 +78,12 @@ stop_process_group() {
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
+  stop_process_group "$WEB_PID"
   stop_process_group "$API_PID"
   if (( DB_STARTED )); then compose rm --stop --force db-e2e >/dev/null 2>&1 || true; fi
   if (( E2E_NETWORK_STARTED )); then "$DOCKER_COMMAND" network rm talentflow_e2e-database </dev/null >/dev/null 2>&1 || true; fi
   if (( MAILPIT_STARTED )); then compose stop mailpit >/dev/null 2>&1 || true; fi
+  if (( CLAMAV_STARTED )); then compose stop clamav >/dev/null 2>&1 || true; fi
   if (( status != 0 )); then
     printf '\n--- Smoke Staging API log (last 80 lines) ---\n' >&2
     tail -n 80 "$API_LOG" 2>/dev/null || true
@@ -149,6 +156,30 @@ compose up --detach db-e2e mailpit
 DB_CONTAINER="$(compose ps --quiet db-e2e | tr -d '\r')"
 [[ -n "$DB_CONTAINER" ]] || fail "Compose did not create the db-e2e container"
 
+# Optionally start the real ClamAV container when available (for S13 Clean + EICAR scan checks).
+SMOKE_CLAMAV_READY=0
+if [[ "${SMOKE_ENABLE_CLAMAV:-auto}" != 0 ]]; then
+  clamav_before="$(compose ps --status running --quiet clamav 2>/dev/null || true)"
+  if [[ -n "$clamav_before" ]]; then
+    printf 'Using already-running ClamAV container for S13...\n'
+  elif "$DOCKER_COMMAND" image inspect clamav/clamav:1.4.3@sha256:d39ad368e587cc204f71675c3982adbc6717b8c4cb309a7ee9a3213f7e684c50 </dev/null >/dev/null 2>&1; then
+    printf 'Starting real ClamAV container (cached image) for S13...\n'
+    CLAMAV_STARTED=1
+    compose up --detach clamav >/dev/null 2>&1 || CLAMAV_STARTED=0
+  fi
+  if [[ -n "$(compose ps --status running --quiet clamav 2>/dev/null || true)" ]]; then
+    printf 'Waiting for ClamAV daemon readiness (clamdcheck.sh)...\n'
+    for _ in $(seq 1 120); do
+      if compose exec --no-TTY clamav clamdcheck.sh >/dev/null 2>&1; then
+        SMOKE_CLAMAV_READY=1
+        printf 'ClamAV daemon is ready on 127.0.0.1:3310.\n'
+        break
+      fi
+      sleep 2
+    done
+  fi
+fi
+
 db_ready=0
 for _ in $(seq 1 60); do
   if compose exec --no-TTY db-e2e pg_isready -U talentflow_e2e -d talentflow_e2e >/dev/null 2>&1; then db_ready=1; break; fi
@@ -214,28 +245,56 @@ for _ in $(seq 1 90); do
 done
 (( api_ready == 1 )) || fail "Staging API did not become ready at ${SMOKE_BASE_URL}/health/ready"
 
+# Optionally serve prebuilt production SPA static files for static-only S12 checks.
+SMOKE_WEB_URL_ARG=""
+DIST_BROWSER="$ROOT_DIR/web/dist/talentflow-web/browser"
+if [[ -f "$DIST_BROWSER/index.html" ]] && ! port_open "$SMOKE_WEB_PORT"; then
+  python3 -m http.server "$SMOKE_WEB_PORT" --bind 127.0.0.1 --directory "$DIST_BROWSER" </dev/null >"$WEB_LOG" 2>&1 &
+  WEB_PID=$!
+  for _ in $(seq 1 15); do
+    if curl --silent --fail --max-time 2 "http://127.0.0.1:${SMOKE_WEB_PORT}/" >/dev/null 2>&1; then
+      SMOKE_WEB_URL_ARG="http://127.0.0.1:${SMOKE_WEB_PORT}"
+      break
+    fi
+    sleep 1
+  done
+fi
+
 # Seed minimal disposable fixtures through the real API.
 # Note: Staging enforces Email:Smtp:StartTls=true with OS-trusted TLS CA validation; local Mailpit
-# does not serve a trusted CA cert, so only the 4 disposable fixture accounts are confirmed in the
-# ephemeral db-e2e container (and recruiter membership is inserted for Org A). S3 itself is NOT faked.
+# does not present an OS-trusted CA cert, so only the 5 disposable fixture accounts are confirmed in
+# ephemeral db-e2e (and recruiter membership is inserted for Org A). Real STARTTLS e-mail delivery
+# in S3 is NOT faked and remains honestly reported as NOT RUN.
 SEED_DIR="$TMP_DIR/seed"
 mkdir -p "$SEED_DIR"
 
 api_json() {
-  local method="$1" path="$2" body="${3:-}" token="${4:-}" org_hdr="${5:-}" if_match="${6:-}"
+  local method="$1" path="$2" body="${3:-}" token="${4:-}" org_hdr="${5:-}" extra_hdr="${6:-}"
   local hdr_file="$SEED_DIR/headers" body_file="$SEED_DIR/body" req_file="$SEED_DIR/req.json"
-  local args=(--silent --show-error --max-time 12 --request "$method"
+  local args=(--silent --show-error --max-time 15 --request "$method"
     --dump-header "$(curl_host_path "$hdr_file")"
     --output "$(curl_host_path "$body_file")"
     --write-out '%{http_code}')
   [[ -z "$token" ]] || args+=(--header "Authorization: Bearer $token")
   [[ -z "$org_hdr" ]] || args+=(--header "X-Organization-Id: $org_hdr")
-  [[ -z "$if_match" ]] || args+=(--header "If-Match: $if_match")
+  [[ -z "$extra_hdr" ]] || args+=(--header "$extra_hdr")
   if [[ -n "$body" ]]; then
     printf '%s' "$body" > "$req_file"
     args+=(--header 'Content-Type: application/json' --data-binary "@$(curl_host_path "$req_file")")
   fi
   "$CURL_HOST" "${args[@]}" "${SMOKE_BASE_URL}${path}" </dev/null
+}
+
+api_upload_pdf() {
+  local file_path="$1" filename="$2" token="$3"
+  local hdr_file="$SEED_DIR/headers" body_file="$SEED_DIR/body"
+  "$CURL_HOST" --silent --show-error --max-time 20 --request POST \
+    --dump-header "$(curl_host_path "$hdr_file")" \
+    --output "$(curl_host_path "$body_file")" \
+    --write-out '%{http_code}' \
+    --header "Authorization: Bearer $token" \
+    --form "file=@$(curl_host_path "$file_path");filename=${filename};type=application/pdf" \
+    "${SMOKE_BASE_URL}/api/candidates/me/resumes" </dev/null
 }
 
 read_seed_etag() {
@@ -261,18 +320,19 @@ PY
 
 SEED_CREDS="$(python3 - <<'PY'
 import secrets
-print(' '.join(secrets.token_urlsafe(18) for _ in range(4)))
+print(' '.join(secrets.token_urlsafe(18) for _ in range(5)))
 PY
 )"
-read -r PASS_ADMIN_A PASS_ADMIN_B PASS_RECRUITER PASS_CANDIDATE <<<"$SEED_CREDS"
+read -r PASS_ADMIN_A PASS_ADMIN_B PASS_RECRUITER PASS_CANDIDATE PASS_S3 <<<"$SEED_CREDS"
 unset SEED_CREDS
 
 EMAIL_ADMIN_A="smoke-admin-a-${RUN_ID}@example.test"
 EMAIL_ADMIN_B="smoke-admin-b-${RUN_ID}@example.test"
 EMAIL_RECRUITER="smoke-recruiter-${RUN_ID}@example.test"
 EMAIL_CANDIDATE="smoke-candidate-${RUN_ID}@example.test"
+EMAIL_S3="smoke-s3-${RUN_ID}@example.test"
 
-printf 'Seeding disposable Staging fixtures (4 accounts, 2 organizations, published + draft jobs)...\n'
+printf 'Seeding disposable Staging fixtures (5 accounts, 2 organizations, jobs, profile, resume, application)...\n'
 register_fixture() {
   local email="$1" password="$2" name="$3"
   local payload status
@@ -289,10 +349,11 @@ PY
 UID_ADMIN_A="$(register_fixture "$EMAIL_ADMIN_A" "$PASS_ADMIN_A" "Smoke Admin A")"
 UID_ADMIN_B="$(register_fixture "$EMAIL_ADMIN_B" "$PASS_ADMIN_B" "Smoke Admin B")"
 UID_RECRUITER="$(register_fixture "$EMAIL_RECRUITER" "$PASS_RECRUITER" "Smoke Recruiter A")"
-UID_CANDIDATE="$(register_fixture "$EMAIL_CANDIDATE" "$PASS_CANDIDATE" "Smoke Candidate")"
+UID_CANDIDATE="$(register_fixture "$EMAIL_CANDIDATE" "$PASS_CANDIDATE" "Smoke Candidate A")"
+UID_S3="$(register_fixture "$EMAIL_S3" "$PASS_S3" "Smoke Auth S3")"
 
-# Confirm only these 4 disposable fixture users in the ephemeral tmpfs database.
-python3 - "$SEED_DIR/confirm.sql" "$UID_ADMIN_A" "$UID_ADMIN_B" "$UID_RECRUITER" "$UID_CANDIDATE" <<'PY'
+# Confirm only these 5 disposable fixture users in the ephemeral tmpfs database.
+python3 - "$SEED_DIR/confirm.sql" "$UID_ADMIN_A" "$UID_ADMIN_B" "$UID_RECRUITER" "$UID_CANDIDATE" "$UID_S3" <<'PY'
 import sys, uuid
 ids = [str(uuid.UUID(x)) for x in sys.argv[2:]]
 with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as out:
@@ -315,15 +376,15 @@ PY
   read_seed_json_field tokens.accessToken
 }
 
+# Only 4 logins during seeding (preserving auth-login 10/min budget for S2 + S3 + S10).
 TOKEN_ADMIN_A="$(login_fixture "$EMAIL_ADMIN_A" "$PASS_ADMIN_A" "Admin A")"
 TOKEN_ADMIN_B="$(login_fixture "$EMAIL_ADMIN_B" "$PASS_ADMIN_B" "Admin B")"
-TOKEN_CANDIDATE="$(login_fixture "$EMAIL_CANDIDATE" "$PASS_CANDIDATE" "Candidate")"
+TOKEN_CANDIDATE="$(login_fixture "$EMAIL_CANDIDATE" "$PASS_CANDIDATE" "Candidate A")"
 
 status="$(api_json POST /api/organizations "{\"name\":\"Smoke Org A\",\"slug\":\"smoke-org-a-${RUN_ID}\"}" "$TOKEN_ADMIN_A")"
 [[ "$status" == 201 ]] || fail "create Org A failed with HTTP ${status}"
 ORG_A_ID="$(read_seed_json_field id)"
 
-# Grant disposable Recruiter membership on Org A in ephemeral db-e2e (Staging STARTTLS blocks local Mailpit invite delivery).
 python3 - "$SEED_DIR/membership.sql" "$UID_RECRUITER" "$ORG_A_ID" <<'PY'
 import sys, uuid
 mid = str(uuid.uuid4())
@@ -347,19 +408,19 @@ PUBLISHED_JOB_ID="$(read_seed_json_field id)"
 JOB_ETAG="$(read_seed_etag)"
 [[ -n "$JOB_ETAG" ]] || fail "create published job did not return ETag"
 
-status="$(api_json POST "/api/organizations/${ORG_A_ID}/jobs/${PUBLISHED_JOB_ID}/requirements" '{"kind":"Skill","text":"Security smoke fixture requirement","isRequired":true,"minYears":null}' "$TOKEN_ADMIN_A" "$ORG_A_ID" "$JOB_ETAG")"
+status="$(api_json POST "/api/organizations/${ORG_A_ID}/jobs/${PUBLISHED_JOB_ID}/requirements" '{"kind":"Skill","text":"Security smoke fixture requirement","isRequired":true,"minYears":null}' "$TOKEN_ADMIN_A" "$ORG_A_ID" "If-Match: ${JOB_ETAG}")"
 [[ "$status" == 201 ]] || fail "add requirement to published job failed with HTTP ${status}"
 NEW_ETAG="$(read_seed_etag)"
 [[ -z "$NEW_ETAG" ]] || JOB_ETAG="$NEW_ETAG"
 
-status="$(api_json POST "/api/organizations/${ORG_A_ID}/jobs/${PUBLISHED_JOB_ID}/publish" '{"reason":null}' "$TOKEN_ADMIN_A" "$ORG_A_ID" "$JOB_ETAG")"
+status="$(api_json POST "/api/organizations/${ORG_A_ID}/jobs/${PUBLISHED_JOB_ID}/publish" '{"reason":null}' "$TOKEN_ADMIN_A" "$ORG_A_ID" "If-Match: ${JOB_ETAG}")"
 [[ "$status" == 200 ]] || fail "publish job failed with HTTP ${status}"
 
 status="$(api_json POST "/api/organizations/${ORG_A_ID}/jobs" '{"title":"Smoke Draft Job","description":"Disposable draft job for M11 smoke.","location":"Remote","workMode":"Remote","employmentType":"FullTime","seniority":"Mid","showSalary":false}' "$TOKEN_ADMIN_A" "$ORG_A_ID")"
 [[ "$status" == 201 ]] || fail "create draft job failed with HTTP ${status}"
 DRAFT_JOB_ID="$(read_seed_json_field id)"
 
-# Create Org B and Job B1 via real API for cross-tenant S5/S6 checks.
+# Create Org B, Job B1, and read a stage ID from Job B1 (for S5/S6 cross-tenant and cross-stage checks).
 status="$(api_json POST /api/organizations "{\"name\":\"Smoke Org B\",\"slug\":\"smoke-org-b-${RUN_ID}\"}" "$TOKEN_ADMIN_B")"
 [[ "$status" == 201 ]] || fail "create Org B failed with HTTP ${status}"
 ORG_B_ID="$(read_seed_json_field id)"
@@ -368,13 +429,70 @@ status="$(api_json POST "/api/organizations/${ORG_B_ID}/jobs" '{"title":"Smoke O
 [[ "$status" == 201 ]] || fail "create Org B job failed with HTTP ${status}"
 ORG_B_JOB_ID="$(read_seed_json_field id)"
 
+status="$(api_json GET "/api/organizations/${ORG_B_ID}/jobs/${ORG_B_JOB_ID}/stages" '' "$TOKEN_ADMIN_B" "$ORG_B_ID")"
+[[ "$status" == 200 ]] || fail "list Org B job stages failed with HTTP ${status}"
+ORG_B_STAGE_ID="$(python3 - "$SEED_DIR/body" <<'PY'
+import json, sys
+stages = json.load(open(sys.argv[1], encoding="utf-8"))
+print(stages[1]["id"] if len(stages) > 1 else stages[0]["id"])
+PY
+)"
+
+# Seed Candidate A profile, clean PDF resume, and application to Org A's published job via real API.
+status="$(api_json PUT /api/candidates/me/profile '{"fullName":"Smoke Candidate A","headline":"Smoke QA","summary":"Disposable smoke profile.","phone":null,"city":"Sao Paulo","state":"SP","country":"BR","visibility":"VisibleToApplied"}' "$TOKEN_CANDIDATE")"
+[[ "$status" == 201 ]] || fail "create Candidate A profile failed with HTTP ${status}"
+
+SEED_PDF="$SEED_DIR/seed-resume.pdf"
+printf '%%PDF-1.4\n%% TalentFlow smoke fixture resume\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%%%EOF\n' > "$SEED_PDF"
+status="$(api_upload_pdf "$SEED_PDF" 'smoke-fixture.pdf' "$TOKEN_CANDIDATE")"
+[[ "$status" == 201 ]] || fail "upload Candidate A fixture resume failed with HTTP ${status}"
+SEED_RESUME_ID="$(read_seed_json_field id)"
+
+if (( SMOKE_CLAMAV_READY == 1 )); then
+  printf 'Waiting for ClamAV to scan Candidate A fixture resume...\n'
+  for _ in $(seq 1 35); do
+    status="$(api_json GET /api/candidates/me/resumes '' "$TOKEN_CANDIDATE")"
+    if [[ "$status" == 200 ]]; then
+      scan_state="$(python3 - "$SEED_DIR/body" "$SEED_RESUME_ID" <<'PY'
+import json, sys
+for row in json.load(open(sys.argv[1], encoding="utf-8")):
+    if row.get("id") == sys.argv[2]:
+        print(row.get("scanStatus", ""))
+        break
+PY
+)"
+      [[ "$scan_state" == Clean ]] && break
+    fi
+    sleep 1
+  done
+fi
+
+APPLY_KEY="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+status="$(api_json POST "/api/jobs/${PUBLISHED_JOB_ID}/applications" '{"coverLetter":"Disposable smoke application.","shareContact":true,"shareProfileDetails":true}' "$TOKEN_CANDIDATE" '' "Idempotency-Key: ${APPLY_KEY}")"
+[[ "$status" == 201 ]] || fail "Candidate A apply to published job failed with HTTP ${status}"
+APPLICATION_ID="$(read_seed_json_field id)"
+
+status="$(api_json GET "/api/organizations/${ORG_A_ID}/jobs/${PUBLISHED_JOB_ID}/applications/${APPLICATION_ID}" '' "$TOKEN_RECRUITER" "$ORG_A_ID")"
+[[ "$status" == 200 ]] || fail "read seeded application ETag failed with HTTP ${status}"
+APPLICATION_ETAG="$(read_seed_etag)"
+[[ -n "$APPLICATION_ETAG" ]] || fail "seeded application did not return ETag"
+
 # Select curl binary for smoke.sh: prefer Linux curl if it reaches the Staging API, otherwise Windows curl.exe.
 SMOKE_CURL_ARG=""
 SMOKE_WORK_ARG=""
+EFFECTIVE_CURL="curl"
 if (( WINDOWS_DOTNET )); then
   if ! curl --silent --fail --max-time 2 "${SMOKE_BASE_URL}/health/live" >/dev/null 2>&1; then
     SMOKE_CURL_ARG="$CURL_HOST"
     SMOKE_WORK_ARG="$TMP_DIR/smoke-work"
+    EFFECTIVE_CURL="$CURL_HOST"
+  fi
+fi
+
+# Confirm the effective curl binary used by smoke.sh can reach the local static SPA server (if started).
+if [[ -n "$SMOKE_WEB_URL_ARG" ]]; then
+  if ! "$EFFECTIVE_CURL" --silent --fail --max-time 2 "${SMOKE_WEB_URL_ARG}/" </dev/null >/dev/null 2>&1; then
+    SMOKE_WEB_URL_ARG=""
   fi
 fi
 
@@ -383,14 +501,24 @@ env \
   SMOKE_REPORT="$SMOKE_REPORT_OUT" \
   SMOKE_CURL="$SMOKE_CURL_ARG" \
   SMOKE_WORK_DIR="$SMOKE_WORK_ARG" \
+  SMOKE_WEB_URL="$SMOKE_WEB_URL_ARG" \
+  SMOKE_CLAMAV_READY="$SMOKE_CLAMAV_READY" \
   SMOKE_PUBLISHED_JOB_ID="$PUBLISHED_JOB_ID" \
   SMOKE_DRAFT_JOB_ID="$DRAFT_JOB_ID" \
   SMOKE_ORG_ID="$ORG_A_ID" \
   SMOKE_JOB_ID="$PUBLISHED_JOB_ID" \
   SMOKE_OTHER_JOB_ID="$ORG_B_JOB_ID" \
+  SMOKE_OTHER_STAGE_ID="$ORG_B_STAGE_ID" \
   SMOKE_ORG_A_ID="$ORG_A_ID" \
   SMOKE_ORG_B_ID="$ORG_B_ID" \
   SMOKE_ORG_B_TOKEN="$TOKEN_ADMIN_B" \
+  SMOKE_ADMIN_TOKEN="$TOKEN_ADMIN_A" \
   SMOKE_RECRUITER_TOKEN="$TOKEN_RECRUITER" \
   SMOKE_CANDIDATE_TOKEN="$TOKEN_CANDIDATE" \
+  SMOKE_CANDIDATE_B_TOKEN="$TOKEN_ADMIN_B" \
+  SMOKE_RESUME_ID="$SEED_RESUME_ID" \
+  SMOKE_APPLICATION_ID="$APPLICATION_ID" \
+  SMOKE_APPLICATION_ETAG="$APPLICATION_ETAG" \
+  SMOKE_S3_EMAIL="$EMAIL_S3" \
+  SMOKE_S3_PASSWORD="$PASS_S3" \
   "$ROOT_DIR/scripts/smoke/smoke.sh" "$SMOKE_BASE_URL"
