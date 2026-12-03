@@ -621,6 +621,12 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
             if (e.State == EntityState.Deleted || e.Properties.Any(p => p.IsModified && p.Metadata.Name is nameof(OrganizationInvitation.TokenHash)
                 or nameof(OrganizationInvitation.NormalizedEmail) or nameof(OrganizationInvitation.Email) or nameof(OrganizationInvitation.OrganizationId)))
                 throw new InvalidOperationException("An invitation's token and e-mail are immutable.");
+        // M9: a confirmation token's identity (hash, address, user, lifetime) never changes and the tracker never deletes it (retention purges with
+        // set-based SQL); only UsedAt/RevokedAt may be written.
+        foreach (var e in ChangeTracker.Entries<TalentFlow.Infrastructure.Email.EmailConfirmationToken>().Where(e => e.State is EntityState.Modified or EntityState.Deleted))
+            if (e.State == EntityState.Deleted || e.Properties.Any(p => p.IsModified && p.Metadata.Name is not (nameof(TalentFlow.Infrastructure.Email.EmailConfirmationToken.UsedAt)
+                or nameof(TalentFlow.Infrastructure.Email.EmailConfirmationToken.RevokedAt))))
+                throw new InvalidOperationException("An e-mail confirmation token's identity is immutable and the token is never deleted through the change tracker.");
         if (ChangeTracker.Entries<Notification>().Any(e => e.State == EntityState.Modified && (DeliveryStatus)e.Property(nameof(Notification.DeliveryStatus)).OriginalValue! == DeliveryStatus.Sent
                 && e.Properties.Any(p => p.IsModified && p.Metadata.Name != nameof(Notification.ReadAt))))
             throw new InvalidOperationException("A sent notification is immutable.");

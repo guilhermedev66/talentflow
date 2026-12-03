@@ -3,8 +3,13 @@ title = "TalentFlow gitleaks config"
 [extend]
 useDefault = true
 
-# StartupConfiguration.cs contains the DENY-LIST of weak/default secrets that startup must reject
-# in Staging/Production (e.g. "test-secret"). They are literals used to refuse insecure config, not credentials.
+# StartupConfiguration.cs contains the DENY-LIST of weak/default JWT keys that startup must reject
+# in Staging/Production. Allowlist ONLY the exact deny-list line (never the whole file, since
+# path-level allowlists skip scanning the file), so any other secret added to StartupConfiguration.cs
+# will still fail the secret scan.
 [[allowlists]]
-description = "Deny-list of weak default secrets in startup validation"
-paths = ['''src/TalentFlow\.Api/StartupConfiguration\.cs''']
+description = "Exact deny-list line of weak default JWT keys in StartupConfiguration.cs"
+regexTarget = "line"
+regexes = [
+  '''"test-key", "test-secret", "talentflow-secret", "adversarial-integration-test-signing-key-7731"''',
+]

@@ -21,6 +21,9 @@ public sealed class ResumeScanService(IServiceScopeFactory scopes, IMalwareScann
     // In-memory backoff: a resume that keeps failing is retried later (5 s, 10 s, 20 s ... capped at 5 min), and does not block the queue head.
     private readonly Dictionary<Guid, DateTimeOffset> _retryAfter = [];
 
+    /// <summary>Number of resumes currently tracked for backoff (diagnostics and tests).</summary>
+    public int RetryEntryCount => _retryAfter.Count;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(Interval);
@@ -42,6 +45,9 @@ public sealed class ResumeScanService(IServiceScopeFactory scopes, IMalwareScann
         var queries = scope.ServiceProvider.GetRequiredService<CandidateApplicationQueries>();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var nowForBackoff = time.GetUtcNow();
+        // An expired entry carries no information (a still-pending resume is simply due again; attempts live in the database), so purge it
+        // every cycle: a resume that left the queue while backing off (deleted, scanned elsewhere) must not leak its key for the process lifetime.
+        foreach (var expired in _retryAfter.Where(kv => kv.Value <= nowForBackoff).Select(kv => kv.Key).ToList()) _retryAfter.Remove(expired);
         var due = (await queries.PendingScanIdsAsync(50, ct)).Where(id => !_retryAfter.TryGetValue(id, out var at) || at <= nowForBackoff).Take(10).ToList();
         foreach (var id in due)
         {

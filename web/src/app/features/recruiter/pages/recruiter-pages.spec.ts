@@ -8,6 +8,7 @@ import {
   organizationInterceptor,
   problemDetailsInterceptor,
 } from '../../../core/http/http-interceptors';
+import { RecruiterInterviewsPanelComponent } from '../recruiter-interviews-panel';
 import { RecruiterApplicationDetailPage } from './recruiter-application-detail.page';
 import { RecruiterJobsPage } from './recruiter-jobs.page';
 import { RecruiterPipelinePage } from './recruiter-pipeline.page';
@@ -329,5 +330,71 @@ describe('recruiter portal pages', () => {
       archivedAt: null,
       versions: [],
     });
+  });
+
+  it('RecruiterInterviewsPanelComponent renderiza apenas meetingUrl HTTPS sem credenciais', () => {
+    configure({ orgId: ORG, jobId: JOB, applicationId: APP });
+    ctrl = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(RecruiterInterviewsPanelComponent);
+    fixture.componentRef.setInput('orgId', ORG);
+    fixture.componentRef.setInput('jobId', JOB);
+    fixture.componentRef.setInput('applicationId', APP);
+    fixture.detectChanges();
+
+    ctrl.expectOne(`/api/organizations/${ORG}/interviewers?page=1&pageSize=50`).flush({
+      items: [],
+      page: 1,
+      pageSize: 50,
+      hasMore: false,
+    });
+    ctrl.expectOne(`/api/organizations/${ORG}/jobs/${JOB}/applications/${APP}/interviews`).flush([
+      {
+        id: 'iv-http',
+        applicationId: APP,
+        startsAt: '2026-12-20T14:00:00Z',
+        endsAt: '2026-12-20T15:00:00Z',
+        durationMinutes: 60,
+        mode: 'Online',
+        location: null,
+        meetingUrl: 'http://insecure.example.com/room',
+        status: 'Proposed',
+        version: 1,
+        createdAt: '2026-12-01T10:00:00Z',
+        participants: [],
+      },
+      {
+        id: 'iv-creds',
+        applicationId: APP,
+        startsAt: '2026-12-21T14:00:00Z',
+        endsAt: '2026-12-21T15:00:00Z',
+        durationMinutes: 60,
+        mode: 'Online',
+        location: null,
+        meetingUrl: 'https://user:pass@meet.example.com/room',
+        status: 'Proposed',
+        version: 1,
+        createdAt: '2026-12-01T10:00:00Z',
+        participants: [],
+      },
+      {
+        id: 'iv-ok',
+        applicationId: APP,
+        startsAt: '2026-12-22T14:00:00Z',
+        endsAt: '2026-12-22T15:00:00Z',
+        durationMinutes: 60,
+        mode: 'Online',
+        location: null,
+        meetingUrl: 'https://meet.example.com/valid-room',
+        status: 'Proposed',
+        version: 1,
+        createdAt: '2026-12-01T10:00:00Z',
+        participants: [],
+      },
+    ]);
+    fixture.detectChanges();
+
+    const links = Array.from(fixture.nativeElement.querySelectorAll('a') as NodeListOf<HTMLAnchorElement>);
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://meet.example.com/valid-room']);
+    expect(links[0].getAttribute('rel')).toBe('noopener noreferrer nofollow');
   });
 });

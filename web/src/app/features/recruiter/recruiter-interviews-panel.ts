@@ -13,7 +13,7 @@ import {
   httpsMeetingUrlValidator,
   isoToLocalDatetimeInput,
   localDatetimeToIsoWithOffset,
-  safeHttpUrl,
+  safeHttpsUrl,
 } from './recruiter-validators';
 
 /**
@@ -277,7 +277,7 @@ export class RecruiterInterviewsPanelComponent {
   }
 
   protected safeUrl(url: string | null): string | null {
-    return safeHttpUrl(url);
+    return safeHttpsUrl(url);
   }
 
   protected loadAll(): void {

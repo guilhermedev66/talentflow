@@ -33,3 +33,5 @@ Estados: QUEUED · RUNNING · REVIEW · COMPLETED · FAILED · BLOCKED · RATE_L
 | CI-FIX | Orquestrador | job real-services (E2E_POSTGRES_PASSWORD) + unit ClamAV | ci.yml | CI verde | COMPLETED | 5/5 verde em b99c948 |
 | M11-SMOKE-2 | Antigravity | fixtures S3-S7,S9,S12,S13 no smoke local | scripts/smoke, docs/SMOKE* | PASS/FAIL reais | RUNNING | 2026-12-03 |
 | M11-OPT | Codex QA | triagem read-only OPTIONAL M9/M10 | scratchpad | tabela corrigir/aceitar | RUNNING | 2026-12-03 |
+| M11-OPT-BE | Claude Fallback | O4/O5 M9 por TDD | src/, tests/ | suites verdes | COMPLETED | O4 purge retry, O5 guarda token; integração 584 |
+| M11-OPT-CFG | Antigravity | O1-O3 M9 + O4 M10 | .gitleaks.toml, ci.yml, compose, web/src | CI verde | REVIEW | aguardando CI |

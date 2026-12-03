@@ -40,14 +40,36 @@ export function httpsMeetingUrlValidator(control: AbstractControl<string>): Vali
   return null;
 }
 
-/** Garante links externos seguros (somente http/https) antes de renderizar href. */
+function hasRawAuthorityCredentials(trimmed: string): boolean {
+  const schemeEnd = trimmed.indexOf('://');
+  if (schemeEnd < 0) return true;
+  const rest = trimmed.slice(schemeEnd + 3);
+  const slashIdx = rest.search(/[/?#]/);
+  const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+  return !authority || authority.includes('@');
+}
+
+/** Garante links externos seguros (somente http/https, sem credenciais nem barra invertida) antes de renderizar href. */
 export function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes('\\')) return null;
+  if (!trimmed || trimmed.includes('\\') || hasRawAuthorityCredentials(trimmed)) return null;
   try {
     const uri = new URL(trimmed);
+    if (uri.username || uri.password) return null;
     return uri.protocol === 'https:' || uri.protocol === 'http:' ? uri.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Garante link HTTPS seguro (exigido para meetingUrl: somente https, sem credenciais nem barra invertida). */
+export function safeHttpsUrl(raw: string | null | undefined): string | null {
+  const safe = safeHttpUrl(raw);
+  if (!safe) return null;
+  try {
+    const uri = new URL(safe);
+    return uri.protocol === 'https:' ? uri.toString() : null;
   } catch {
     return null;
   }

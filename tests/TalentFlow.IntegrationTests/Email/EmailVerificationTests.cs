@@ -286,6 +286,49 @@ public sealed class EmailVerificationTests(PostgresFixture postgres) : EmailTest
         Assert.True(await InDbAsync(db => db.Users.AnyAsync(u => u.Id == idMember)));
         Assert.Equal(0, await InDbAsync(db => db.EmailConfirmationTokens.CountAsync(t => t.UserId == idOld)));
     }
+
+    [Theory]
+    [InlineData(nameof(EmailConfirmationToken.TokenHash))]
+    [InlineData(nameof(EmailConfirmationToken.NormalizedEmail))]
+    [InlineData(nameof(EmailConfirmationToken.UserId))]
+    [InlineData(nameof(EmailConfirmationToken.CreatedAt))]
+    [InlineData(nameof(EmailConfirmationToken.ExpiresAt))]
+    public async Task Confirmation_token_identity_fields_cannot_be_modified_through_the_change_tracker_M9_CR_O5(string property)
+    {
+        var (id, _, _) = await RegisteredAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => InDbAsync(async db =>
+        {
+            var token = await db.EmailConfirmationTokens.FirstAsync(t => t.UserId == id);
+            var entry = db.Entry(token).Property(property);
+            entry.CurrentValue = entry.CurrentValue switch
+            {
+                string => new string('a', 64),
+                Guid => Guid.NewGuid(),
+                DateTimeOffset at => at.AddDays(1),
+                _ => throw new InvalidOperationException("unexpected type")
+            };
+            await db.SaveChangesAsync();
+            return 0;
+        }));
+    }
+
+    [Fact]
+    public async Task Confirmation_token_state_fields_stay_writable_and_the_token_cannot_be_deleted_through_the_tracker_M9_CR_O5()
+    {
+        var (id, _, _) = await RegisteredAsync();
+        await InDbAsync(async db =>
+        {
+            var token = await db.EmailConfirmationTokens.FirstAsync(t => t.UserId == id);
+            token.UsedAt = DateTimeOffset.UtcNow;
+            token.RevokedAt = DateTimeOffset.UtcNow;
+            return await db.SaveChangesAsync();
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => InDbAsync(async db =>
+        {
+            db.EmailConfirmationTokens.Remove(await db.EmailConfirmationTokens.FirstAsync(t => t.UserId == id));
+            return await db.SaveChangesAsync();
+        }));
+    }
 }
 
 [Collection(AdversarialCollection.Name)]

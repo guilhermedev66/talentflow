@@ -4,6 +4,7 @@ import { isPreconditionError, normalizeFieldErrors, recruiterErrorMessage } from
 import {
   httpsMeetingUrlValidator,
   localDatetimeToIsoWithOffset,
+  safeHttpsUrl,
   safeHttpUrl,
   salaryRangeValidator,
 } from './recruiter-validators';
@@ -25,11 +26,23 @@ describe('recruiter validators & errors', () => {
     });
   });
 
-  it('safeHttpUrl bloqueia javascript:, data: e barra invertida', () => {
+  it('safeHttpUrl bloqueia javascript:, data:, barra invertida e credenciais na URL', () => {
     expect(safeHttpUrl('https://github.com/org')).toBe('https://github.com/org');
+    expect(safeHttpUrl('http://portfolio.example.com/@perfil')).toBe('http://portfolio.example.com/@perfil');
     expect(safeHttpUrl('javascript:alert(1)')).toBeNull();
     expect(safeHttpUrl('data:text/html,<script>1</script>')).toBeNull();
     expect(safeHttpUrl('https://evil.com\\path')).toBeNull();
+    expect(safeHttpUrl('https://user:pass@example.com/path')).toBeNull();
+    expect(safeHttpUrl('https://user@example.com/path')).toBeNull();
+    expect(safeHttpUrl('https://@example.com/path')).toBeNull();
+  });
+
+  it('safeHttpsUrl exige https e bloqueia http ou credenciais para meetingUrl', () => {
+    expect(safeHttpsUrl('https://meet.example.com/sala-1')).toBe('https://meet.example.com/sala-1');
+    expect(safeHttpsUrl('http://meet.example.com/sala-1')).toBeNull();
+    expect(safeHttpsUrl('https://user:pass@meet.example.com/sala-1')).toBeNull();
+    expect(safeHttpsUrl('https://@meet.example.com/sala-1')).toBeNull();
+    expect(safeHttpsUrl('javascript:alert(1)')).toBeNull();
   });
 
   it('localDatetimeToIsoWithOffset gera formato ISO-8601 aceito pelo regex do backend', () => {

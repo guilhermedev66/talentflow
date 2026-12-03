@@ -18,6 +18,7 @@ using TalentFlow.Application.Candidates;
 using TalentFlow.Domain.Candidates;
 using TalentFlow.Infrastructure.Persistence;
 using TalentFlow.Infrastructure.Scanning;
+using TalentFlow.Infrastructure.Storage;
 using TalentFlow.IntegrationTests.Adversarial.M8Round2;
 
 namespace TalentFlow.IntegrationTests.Adversarial.M9;
@@ -294,6 +295,34 @@ public sealed class M9ClamAvSemanticsTests(PostgresFixture postgres) : M8Round2T
         using var dlRes = await stagingClient.SendAsync(dlReq);
 
         await AssertProblemCodeAsync(dlRes, HttpStatusCode.Conflict, "resume_not_available");
+    }
+
+    [Fact]
+    public async Task ResumeScanService_purges_expired_backoff_entries_for_resumes_that_left_the_pending_queue_M9_CR_O4()
+    {
+        var cand = await CreateCandidateReadyAsync("Backoff Purge Candidate");
+        var resumeId = await InDbAsync(db => db.ResumeFiles.Where(r => r.CandidateProfileId == cand.ProfileId && r.IsCurrent).Select(r => r.Id).SingleAsync());
+        await InDbAsync(db => db.ResumeFiles.Where(r => r.Id == resumeId)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.ScanStatus, ScanStatus.Pending).SetProperty(r => r.ScanAttempts, 0).SetProperty(r => r.ScannedSha256, (string?)null)));
+
+        var marker = Encoding.ASCII.GetBytes(cand.Session.Email);
+        var scanner = new ControllableScanner(bytes => ContainsBytes(bytes.ToArray(), marker) ? ScanOutcome.Unavailable : ScanOutcome.Clean);
+        using var scope = CreateScope();
+        var service = new ResumeScanService(scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>(), scanner,
+            scope.ServiceProvider.GetRequiredService<IFileStorage>(), FakeClock!, scope.ServiceProvider.GetRequiredService<ILogger<ResumeScanService>>());
+
+        await service.ScanPendingAsync(CancellationToken.None);
+        Assert.Equal(1, service.RetryEntryCount);   // Unavailable -> backing off
+
+        // The resume leaves the Pending queue by another path (e.g. another instance scanned it) while the backoff is still running.
+        await InDbAsync(db => db.ResumeFiles.Where(r => r.Id == resumeId).ExecuteUpdateAsync(s => s.SetProperty(r => r.ScanStatus, ScanStatus.Clean)));
+
+        await service.ScanPendingAsync(CancellationToken.None);
+        Assert.Equal(1, service.RetryEntryCount);   // backoff not yet expired: kept
+
+        FakeClock!.Advance(TimeSpan.FromMinutes(10));
+        await service.ScanPendingAsync(CancellationToken.None);
+        Assert.Equal(0, service.RetryEntryCount);   // expired and no longer pending: purged
     }
 
     private sealed class ControllableScanner(Func<ReadOnlyMemory<byte>, ScanOutcome> decide) : IMalwareScanner

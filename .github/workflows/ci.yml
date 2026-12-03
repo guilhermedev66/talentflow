@@ -33,6 +33,12 @@ jobs:
         run: dotnet restore
       - name: Build (warnings are errors)
         run: dotnet build -c Release --no-restore -warnaserror
+      - name: Check for pending EF Core migrations
+        run: |
+          dotnet tool restore
+          dotnet ef migrations has-pending-model-changes --no-build -c Release \
+            --project src/TalentFlow.Infrastructure/TalentFlow.Infrastructure.csproj \
+            --startup-project src/TalentFlow.Api/TalentFlow.Api.csproj
       - name: Architecture tests
         run: dotnet test -c Release --no-build tests/TalentFlow.ArchitectureTests
       - name: Unit tests
@@ -72,10 +78,23 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Fail on known vulnerable packages (including transitive)
+        shell: bash
         run: |
+          set -euo pipefail
           dotnet restore
           dotnet list TalentFlow.slnx package --vulnerable --include-transitive 2>&1 | tee vuln.txt
-          if grep -qE '^\s+>' vuln.txt; then echo "Vulnerable packages found" >&2; exit 1; fi
+          if grep -qE '^\s+>' vuln.txt; then
+            echo "Vulnerable packages found" >&2
+            exit 1
+          fi
+          if grep -qiE '(^|\s)(error|warn)\s*:|NU1[0-9]{3}|Unable to load the service index|could not be resolved' vuln.txt; then
+            echo "Dependency vulnerability scan reported restore/network warnings or errors" >&2
+            exit 1
+          fi
+          if ! grep -qi 'no vulnerable packages' vuln.txt; then
+            echo "Dependency vulnerability scan did not confirm clean package results" >&2
+            exit 1
+          fi
 
   real-services:
     name: Real ClamAV daemon and Mailpit SMTP tests
@@ -109,12 +128,19 @@ jobs:
           CLAMAV_HOST: 127.0.0.1
           CLAMAV_PORT: "3310"
           MAILPIT_URL: http://127.0.0.1:8025
+        shell: bash
         run: |
+          set -euo pipefail
           dotnet test -c Release --no-build tests/TalentFlow.IntegrationTests \
             --filter "Category=ClamAvReal|Category=Mailpit" \
             --logger "console;verbosity=normal" | tee real.txt
           # Fail if any of these tests was skipped (a skip would hide a missing real service).
           if grep -E "^\s+Skipped " real.txt; then echo "Real-service test skipped" >&2; exit 1; fi
+          total="$(grep -oE 'Total( tests)?:\s*[0-9]+' real.txt | grep -oE '[0-9]+' | tail -n 1 || true)"
+          if [[ -z "$total" || "$total" -le 0 ]]; then
+            echo "Real-service test suite executed 0 tests" >&2
+            exit 1
+          fi
       - name: Stop services
         if: always()
         run: docker compose --profile scan --profile mail down -v
