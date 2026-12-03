@@ -158,11 +158,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Build the API (Debug/net10.0, the output scripts/e2e/run.sh expects) and install the EF CLI
+      - name: Build the API (Debug/net10.0, the output scripts/e2e/run.sh expects) and restore the pinned EF CLI (.config/dotnet-tools.json)
         run: |
           dotnet build src/TalentFlow.Api/TalentFlow.Api.csproj -c Debug -warnaserror
-          dotnet tool install --global dotnet-ef --version "10.*"
-          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+          dotnet tool restore
       - name: Install web dependencies and Chromium
         working-directory: web
         run: |
