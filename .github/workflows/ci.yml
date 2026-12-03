@@ -36,7 +36,7 @@ jobs:
       - name: Check for pending EF Core migrations
         run: |
           dotnet tool restore
-          dotnet ef migrations has-pending-model-changes --no-build -c Release \
+          dotnet ef migrations has-pending-model-changes --no-build --configuration Release \
             --project src/TalentFlow.Infrastructure/TalentFlow.Infrastructure.csproj \
             --startup-project src/TalentFlow.Api/TalentFlow.Api.csproj
       - name: Architecture tests
