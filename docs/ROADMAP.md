@@ -157,3 +157,7 @@ Status: PASS / FAIL / NOT RUN / BLOCKED. Só marcar PASS com evidência executad
 ## Onde retomar (checkpoint 2026-12-02 ~15:35)
 1. M11 restante: revisar `docs/M11_FINAL_GATE.md` (Antigravity) item a item com evidência executável; rodar o "Production Security Smoke Test" local contra a API em configuração Staging (script novo) e registrar como NOT RUN contra produção; ampliar E2E (admin/convites/avaliações/entrevistas/LGPD) e levá-lo ao CI (job com dotnet + Docker); fechar OPTIONAL abertos (M9-CR-O1..O6, M10 O3–O7) ou aceitar formalmente; atualizar ROADMAP/MEMORY e declarar o handoff ao Orca. NÃO iniciar M12 nem deploy sem autorização.
 2. NOT RUN por dependência externa: provedor SMTP real + SPF/DKIM/DMARC, KMS/object storage gerenciado, backend de rate limit distribuído (hoje single-instance), branch protection, deploy e URLs reais.
+
+## Checkpoint M11 (2026-12-03 ~05:00)
+- CI 6/6 verde em `HEAD` (build+testes, gitleaks, dependências, Angular, ClamAV+Mailpit reais, Playwright E2E novo job). E2E ampliado: 5 testes (portal, admin/convites/analytics, avaliações/entrevistas, LGPD) 2 rodadas limpas; bug real achado e corrigido (questão de texto invalidava o formulário de questionário). Frontend: lint limpo, 71 testes. .NET: 9 + 594 (+2 skip) + 577 (+8 skip), sem mudança em `src/`.
+- Pendente: execução real do smoke local (`scripts/smoke`, em andamento por Antigravity), decisão sobre OPTIONAL M9-CR-O1..O6 / M10 O3–O7, atualização da matriz `M11_FINAL_GATE.md`. NOT RUN permanece: SMTP real, KMS/object storage, rate limit distribuído, deploy/URLs reais.
