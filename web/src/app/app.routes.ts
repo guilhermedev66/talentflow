@@ -15,6 +15,8 @@ export const routes: Routes = [
   { path: 'confirm-email', title: 'Confirmar e-mail', loadComponent: () => import('./features/auth/confirm-email').then((m) => m.ConfirmEmailPage) },
   { path: 'reenviar-confirmacao', title: 'Reenviar confirmação', loadComponent: () => import('./features/auth/resend-confirmation').then((m) => m.ResendConfirmationPage) },
   { path: 'aceitar-convite', title: 'Aceitar convite', loadComponent: () => import('./features/admin/accept-invite').then((m) => m.AcceptInvitePage) },
+  // O backend gera o link como /accept-invitation#token=...; mesma pagina, fragment preservado (nunca copiado para query).
+  { path: 'accept-invitation', title: 'Aceitar convite', loadComponent: () => import('./features/admin/accept-invite').then((m) => m.AcceptInvitePage) },
   // Portal do candidato
   {
     path: 'candidato',

@@ -19,7 +19,13 @@ PY
 }
 
 DOTNET_COMMAND="${DOTNET_COMMAND:-dotnet}"
-DOCKER_COMMAND="${DOCKER_COMMAND:-docker.exe}"
+# Docker CLI: honour an explicit override; otherwise prefer Docker Desktop's docker.exe (WSL) and fall back to
+# the native `docker` (Linux, including GitHub Actions runners).
+if [[ -z "${DOCKER_COMMAND:-}" ]]; then
+  if command -v docker.exe >/dev/null 2>&1; then DOCKER_COMMAND=docker.exe; else DOCKER_COMMAND=docker; fi
+fi
+# Keep the Compose project (and thus the e2e network name) stable regardless of the checkout directory name.
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-talentflow}"
 API_PID=""
 WEB_PID=""
 DB_STARTED=0
@@ -110,7 +116,8 @@ else
   WINDOWS_NODE=""
   WINDOWS_NPM_CLI=""
   WINDOWS_NG_CLI=""
-  WINDOWS_OUTPUT_DIR="$TMP_DIR/playwright-results"
+  # E2E_OUTPUT_DIR (optional) keeps traces/screenshots outside the temporary dir so CI can upload them on failure.
+  WINDOWS_OUTPUT_DIR="${E2E_OUTPUT_DIR:-$TMP_DIR/playwright-results}"
   STORAGE_ROOT="$TMP_DIR/storage"
   MIGRATION_SQL_ARG="$TMP_DIR/migrations.sql"
   CURL_HOST=curl

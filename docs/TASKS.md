@@ -27,3 +27,7 @@ Estados: QUEUED · RUNNING · REVIEW · COMPLETED · FAILED · BLOCKED · RATE_L
 | M10-GAPS | Claude Frontend | lacunas funcionais do front (confirm-email alias, 404, filtros, favoritar, reenvio, org shell, hardening) | web/src | lint+build+test verdes | COMPLETED | 14:51 |
 | M11-GATE-DOC | Antigravity | docs/M11_FINAL_GATE.md | docs/M11_FINAL_GATE.md | matriz com evidência real | REVIEW | 15:01 |
 | M10-E2E-FIX | Codex Backend | runner E2E portátil (sem rg, migrations por SQL) e execução real | scripts/e2e, docs/E2E.md | Playwright passed real | COMPLETED | 15:02 |
+| M11-SMOKE | Codex Backend | script local de Production Security Smoke Test (S1-S13) | scripts/smoke/, docs/SMOKE.md | relatório real PASS/FAIL | REVIEW | script entregue; execução real pendente (Docker indisponível ao Codex) |
+| M11-E2E | Antigravity | E2E ampliado (admin, convites, avaliações, entrevistas, LGPD) | web/e2e/ novos | run.sh verde | COMPLETED | 5/5 duas rodadas; bug real corrigido (questionário texto) |
+| M11-E2E-CI | Claude Backend Fallback | job e2e no CI + run.sh em Linux | ci.yml, scripts/e2e/run.sh, docs/E2E.md | Actions verde | REVIEW | aguardando Actions |
+| CI-FIX | Orquestrador | job real-services (E2E_POSTGRES_PASSWORD) + unit ClamAV | ci.yml | CI verde | COMPLETED | 5/5 verde em b99c948 |

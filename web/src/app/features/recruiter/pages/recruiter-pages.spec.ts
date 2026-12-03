@@ -11,6 +11,7 @@ import {
 import { RecruiterApplicationDetailPage } from './recruiter-application-detail.page';
 import { RecruiterJobsPage } from './recruiter-jobs.page';
 import { RecruiterPipelinePage } from './recruiter-pipeline.page';
+import { RecruiterQuestionnairesPage } from './recruiter-questionnaires.page';
 
 const ORG = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 const JOB = '4a2504e0-4f89-41d3-9a0c-0305e82c3302';
@@ -251,5 +252,82 @@ describe('recruiter portal pages', () => {
     expect(text).toContain('Dados de contato nao exibidos');
     expect(text).toContain('Regra anti-ancoragem');
     expect(text).toContain('Curriculo indisponivel');
+  });
+
+  it('RecruiterQuestionnairesPage limpa opcoes ocultas ao trocar questao para texto e permite criar', () => {
+    configure({ orgId: ORG });
+    ctrl = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(RecruiterQuestionnairesPage);
+    fixture.detectChanges();
+
+    ctrl.expectOne(`/api/organizations/${ORG}/questionnaires?page=1&pageSize=20`).flush({
+      items: [],
+      page: 1,
+      pageSize: 20,
+      hasMore: false,
+    });
+    fixture.detectChanges();
+
+    const newBtn = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>).find(
+      (b) => b.textContent?.includes('Novo questionario'),
+    )!;
+    newBtn.click();
+    fixture.detectChanges();
+
+    const titleInput = fixture.nativeElement.querySelector('#q-title') as HTMLInputElement;
+    titleInput.value = 'Questionario Discursivo';
+    titleInput.dispatchEvent(new Event('input'));
+
+    const kindSelect = fixture.nativeElement.querySelector('#q-kind-0') as HTMLSelectElement;
+    kindSelect.value = 'ShortText';
+    kindSelect.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    const promptInput = fixture.nativeElement.querySelector('#q-prompt-0') as HTMLTextAreaElement;
+    promptInput.value = 'Explique o que e idempotencia.';
+    promptInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const form = fixture.nativeElement.querySelector('form') as HTMLFormElement;
+    form.dispatchEvent(new Event('submit'));
+
+    const createReq = ctrl.expectOne(`/api/organizations/${ORG}/questionnaires`);
+    expect(createReq.request.method).toBe('POST');
+    expect(createReq.request.body.questions).toEqual([
+      { kind: 'ShortText', prompt: 'Explique o que e idempotencia.', required: true, points: null, options: [] },
+    ]);
+    createReq.flush(
+      {
+        id: 'q1',
+        title: 'Questionario Discursivo',
+        version: {
+          id: 'v1',
+          questionnaireId: 'q1',
+          number: 1,
+          status: 'Draft',
+          title: 'Questionario Discursivo',
+          timeLimitMinutes: null,
+          createdAt: '2026-12-01T10:00:00Z',
+          updatedAt: '2026-12-01T10:00:00Z',
+          publishedAt: null,
+          retiredAt: null,
+          questions: [],
+        },
+      },
+      { status: 201, statusText: 'Created', headers: { ETag: '"1"' } },
+    );
+    ctrl.expectOne(`/api/organizations/${ORG}/questionnaires?page=1&pageSize=20`).flush({
+      items: [],
+      page: 1,
+      pageSize: 20,
+      hasMore: false,
+    });
+    ctrl.expectOne(`/api/organizations/${ORG}/questionnaires/q1`).flush({
+      id: 'q1',
+      title: 'Questionario Discursivo',
+      createdAt: '2026-12-01T10:00:00Z',
+      archivedAt: null,
+      versions: [],
+    });
   });
 });

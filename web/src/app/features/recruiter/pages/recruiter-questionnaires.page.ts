@@ -183,7 +183,7 @@ type QuestionFormGroup = FormGroup<{
                 <legend>Questao {{ qIdx + 1 }}</legend>
                 <div class="tf-row">
                   <label [attr.for]="'q-kind-' + qIdx">{{ 'recruiter.q.questionKind' | t }}</label>
-                  <select [id]="'q-kind-' + qIdx" formControlName="kind">
+                  <select [id]="'q-kind-' + qIdx" formControlName="kind" (change)="onKindChanged(qIdx)">
                     @for (k of kindOptions; track k.value) {
                       <option [value]="k.value">{{ k.label }}</option>
                     }
@@ -427,6 +427,19 @@ export class RecruiterQuestionnairesPage {
 
   protected removeOption(qIdx: number, oIdx: number): void {
     this.questionsArray.at(qIdx).controls.options.removeAt(oIdx);
+  }
+
+  protected onKindChanged(qIdx: number): void {
+    const q = this.questionsArray.at(qIdx);
+    if (!q) return;
+    if (!this.isObjective(q.controls.kind.value)) {
+      q.controls.options.clear();
+      return;
+    }
+    if (q.controls.options.length === 0) {
+      q.controls.options.push(this.newOptionGroup('', true));
+      q.controls.options.push(this.newOptionGroup('', false));
+    }
   }
 
   protected saveVersion(): void {

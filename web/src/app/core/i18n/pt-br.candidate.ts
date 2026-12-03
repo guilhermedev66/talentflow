@@ -179,6 +179,7 @@ export const PT_BR_CANDIDATE = {
   'candidate.opt.Proposed': 'Aguardando sua confirmacao',
   'candidate.opt.Confirmed': 'Confirmada',
   'candidate.opt.Declined': 'Recusada',
+  'candidate.opt.DeclinedByCandidate': 'Recusada',
   'candidate.opt.Completed': 'Concluida',
   'candidate.opt.Online': 'Online',
   'candidate.opt.OnSite': 'Presencial',

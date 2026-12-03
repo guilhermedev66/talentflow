@@ -24,6 +24,10 @@ Compose starts only `db-e2e` and the existing `mailpit` service. `db-e2e` uses `
 
 An EXIT/INT/TERM trap terminates both server process groups, removes the `db-e2e` container and its isolated network (destroying its tmpfs data), stops Mailpit if this run started it, and removes temporary storage, keys, credentials, traces and logs. A Mailpit instance that was already running before the command is left running. On a failed run, the script prints the final API and Angular log lines before removing the temporary directory.
 
+## CI
+
+The `e2e` job in `.github/workflows/ci.yml` runs the same `scripts/e2e/run.sh` on `ubuntu-latest` with native Linux tooling: it builds the API in Debug (`dotnet build src/TalentFlow.Api -c Debug`, which produces the `bin/Debug/net10.0` output the runner expects), installs `dotnet-ef`, runs `npm ci` and `npx playwright install --with-deps chromium`, then invokes the script. The script uses `docker` when `docker.exe` is absent and sets `COMPOSE_PROJECT_NAME=talentflow` so the E2E network name does not depend on the checkout directory. `E2E_OUTPUT_DIR` makes Playwright write traces/screenshots outside the runner's temporary directory; the job uploads them as the `playwright-results` artifact (7 days) only when it fails. The job has only `contents: read`.
+
 Use `cd web && npm run e2e` only when API, Angular and Mailpit are already running with the same environment variables. The supported clean lifecycle, migrations and teardown are provided by `scripts/e2e/run.sh`.
 
 ## Confirmation link contract

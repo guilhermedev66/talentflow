@@ -25,6 +25,19 @@ describe('lacunas front', () => {
     expect(router.url.split('#')[0]).toBe('/confirm-email');
   });
 
+  it('/accept-invitation usa a mesma pagina de /aceitar-convite, sem guard e sem copiar o token para query', async () => {
+    const a = routes.find((r) => r.path === 'accept-invitation')!;
+    const b = routes.find((r) => r.path === 'aceitar-convite')!;
+    expect(a.canActivate).toBeUndefined();
+    expect(await (a.loadComponent as () => Promise<unknown>)()).toBe(await (b.loadComponent as () => Promise<unknown>)());
+
+    const router = TestBed.inject(Router);
+    await router.navigateByUrl('/accept-invitation#token=conviteSegredo123');
+    expect(router.url).not.toContain('retorno');
+    expect(router.parseUrl(router.url).queryParams).toEqual({});
+    expect(router.url.split('#')[0]).toBe('/accept-invitation');
+  });
+
   it('a pagina le o token do fragment, envia no corpo e limpa a barra de enderecos', () => {
     history.replaceState(null, '', '/confirm-email#token=abc_123');
     const ctrl = TestBed.inject(HttpTestingController);
