@@ -4,9 +4,18 @@
 
 ## Run against an owned local Staging API
 
-Start the API against a **disposable PostgreSQL database**, with `ASPNETCORE_ENVIRONMENT=Staging` and `DOTNET_ENVIRONMENT=Staging`, using the same ephemeral database, Mailpit, and optional ClamAV pattern as `scripts/e2e/run.sh`. Use explicit staging settings: a fresh random JWT signing key (at least 32 bytes), a private temporary `Storage:Root` outside served folders, `Proxy:Mode=Direct`, explicit local `AllowedHosts`, empty `Cors:AllowedOrigins` unless testing a configured origin, SMTP pointed at Mailpit, and ClamAV configured as required by Staging. Do not use a shared/local developer database or real user accounts. The Staging startup checks must remain enabled; do not substitute Development or Testing.
+For a self-contained local run against the prebuilt API in strict `ASPNETCORE_ENVIRONMENT=Staging` mode (without building or testing the `.NET` solution), use:
 
-The runner itself does not build, migrate, start, or stop services. Prepare the disposable database and start the API from a prebuilt artifact before invoking it. This prevents a smoke run from overlapping a .NET build or another API test process. Ensure the target host/port is free and that cleanup removes only resources created for this run.
+```bash
+SMOKE_REPORT=/tmp/talentflow-smoke-local.md \
+  ./scripts/smoke/run-local.sh
+```
+
+`scripts/smoke/run-local.sh` reuses the ephemeral `db-e2e` (PostgreSQL 17 on `tmpfs`) and `mailpit` lifecycle from `scripts/e2e/run.sh`, generates fresh cryptographic runtime keys (`Jwt:SigningKey`, `Storage:Encryption:Key`, SMTP credentials, Postgres password), applies migrations via `dotnet ef migrations script --idempotent --no-build` + `psql`, starts the prebuilt `src/TalentFlow.Api/bin/Debug/net10.0/TalentFlow.Api.dll` in `Staging` (`Proxy:Mode=Direct`, explicit `AllowedHosts=127.0.0.1;localhost`, empty `Cors:AllowedOrigins`, `Email:Provider=Smtp` with `StartTls=true` and `https://` `PublicBaseUrl`, `Scanner:Mode=ClamAv`, private temporary `Storage:Root`, and no `Seed:PlatformAdmin`), seeds minimal disposable fixtures (4 accounts, 2 organizations, 1 published job, 1 draft job, 1 second-tenant job), executes `scripts/smoke/smoke.sh`, and removes all ephemeral containers, networks, keys, and temp files on exit.
+
+> **Local Staging SMTP note:** `Staging` intentionally enforces `Email:Smtp:StartTls=true` with OS-trusted TLS CA validation (`SmtpClient.EnableSsl=true`). Because local Mailpit does not present an OS-trusted CA certificate, `run-local.sh` confirms only its 4 disposable fixture users (and grants the disposable `Recruiter` membership on Org A) inside the ephemeral `db-e2e` container so S2/S4/S5/S6 can run against real Staging endpoints, while keeping S3 honest as `NOT RUN` (external/STARTTLS SMTP validation remains separate).
+
+To run `scripts/smoke/smoke.sh` directly against an already-started owned Staging API (local or deployed HTTPS):
 
 ```bash
 scripts/smoke/smoke.sh http://127.0.0.1:5036

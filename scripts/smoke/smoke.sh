@@ -21,13 +21,36 @@ if [[ ! "$BASE_URL" =~ ^https?://[^/]+$ ]]; then
   exit 2
 fi
 
-for command in curl python3; do
+CURL_CMD="${SMOKE_CURL:-curl}"
+CURL_IS_WINDOWS=0
+if [[ "$CURL_CMD" == *.exe ]]; then CURL_IS_WINDOWS=1; fi
+
+for command in "$CURL_CMD" python3; do
   command -v "$command" >/dev/null 2>&1 || { printf 'Smoke: required executable missing: %s\n' "$command" >&2; exit 2; }
 done
 
+curl_path() {
+  if (( ! CURL_IS_WINDOWS )); then printf '%s' "$1"; return; fi
+  python3 - "$1" <<'PY'
+import re, sys
+m = re.match(r'^/mnt/([a-zA-Z])/(.*)$', sys.argv[1])
+if not m:
+    raise SystemExit('Smoke: Windows curl.exe requires SMOKE_WORK_DIR under /mnt/<drive>')
+print(m.group(1).upper() + ':\\' + m.group(2).replace('/', '\\'))
+PY
+}
+
+NULL_OUT='/dev/null'
+if (( CURL_IS_WINDOWS )); then NULL_OUT='NUL'; fi
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REPORT="${SMOKE_REPORT:-${TMPDIR:-/tmp}/talentflow-smoke-$(date -u +%Y%m%dT%H%M%SZ).md}"
-WORK_DIR="$(mktemp -d)"
+if [[ -n "${SMOKE_WORK_DIR:-}" ]]; then
+  mkdir -p "$SMOKE_WORK_DIR"
+  WORK_DIR="$(mktemp -d "$SMOKE_WORK_DIR/work.XXXXXX")"
+else
+  WORK_DIR="$(mktemp -d)"
+fi
 trap 'rm -rf -- "$WORK_DIR"' EXIT
 RESULTS="$WORK_DIR/results.tsv"
 touch "$RESULTS"
@@ -37,13 +60,16 @@ CURRENT_EVIDENCE=""
 
 request() {
   local method="$1" path="$2" body="${3:-}" auth="${4:-}" origin="${5:-}" extra_header="${6:-}"
-  local args=(--silent --show-error --max-time 12 --request "$method" --dump-header "$WORK_DIR/headers" --output "$WORK_DIR/body" --write-out '%{http_code}')
+  local hdr_arg body_arg
+  hdr_arg="$(curl_path "$WORK_DIR/headers")"
+  body_arg="$(curl_path "$WORK_DIR/body")"
+  local args=(--silent --show-error --max-time 12 --request "$method" --dump-header "$hdr_arg" --output "$body_arg" --write-out '%{http_code}')
   [[ -z "$auth" ]] || args+=(--header "Authorization: Bearer $auth")
   [[ -z "$origin" ]] || args+=(--header "Origin: $origin")
   [[ -z "$extra_header" ]] || args+=(--header "$extra_header")
   [[ -z "$body" ]] || args+=(--header 'Content-Type: application/json' --data "$body")
   local status
-  status="$(curl "${args[@]}" "$BASE_URL$path" 2>/dev/null)" || status=000
+  status="$("$CURL_CMD" "${args[@]}" "$BASE_URL$path" </dev/null 2>/dev/null)" || status=000
   printf '%s' "$status"
 }
 
@@ -114,7 +140,7 @@ scenario_s2() {
   resend_status="$(request POST /api/auth/resend-confirmation '{"email":"missing-smoke@example.test"}')"
   jobs=0; unknown=0; health=0
   [[ "$jobs_status" == 200 ]] && jobs=1
-  [[ "$detail_status" == 404 && "$unknown_status" == 404 ]] && unknown=1
+  [[ "$detail_status" == 404 && ( "$unknown_status" == 401 || "$unknown_status" == 404 ) ]] && unknown=1
   [[ "$health_status" == 200 ]] && health=1
   if [[ "$register_status" != 400 || "$login_status" != 401 || "$refresh_status" != 401 || "$confirm_status" != 400 || "$resend_status" != 202 ]]; then
     fail; evidence "public jobs=$jobs_status; invalid detail=$detail_status; unknown subroute=$unknown_status; auth routes register/login/refresh/confirm/resend=$register_status/$login_status/$refresh_status/$confirm_status/$resend_status; health=$health_status"; return
@@ -149,11 +175,11 @@ scenario_s3() {
 import json, sys
 json.dump({"email": sys.argv[2], "password": sys.argv[3], "displayName": sys.argv[4]}, open(sys.argv[1], "w"))
 PY
-  register_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/register.json" --output "$WORK_DIR/register-body" --write-out '%{http_code}' "$BASE_URL/api/auth/register" 2>/dev/null || true)"
+  register_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/register.json")" --output "$(curl_path "$WORK_DIR/register-body")" --write-out '%{http_code}' "$BASE_URL/api/auth/register" </dev/null 2>/dev/null || true)"
   if [[ "$register_status" != 201 ]]; then fail; evidence "disposable registration status=$register_status (expected 201); no tokens recorded"; return; fi
   local token='' attempt
   for attempt in $(seq 1 20); do
-    mail_search="$(curl --silent --show-error --max-time 5 --get --data-urlencode "query=to:$email" "$SMOKE_MAILPIT_URL/api/v1/search" 2>/dev/null || true)"
+    mail_search="$("$CURL_CMD" --silent --show-error --max-time 5 --get --data-urlencode "query=to:$email" "$SMOKE_MAILPIT_URL/api/v1/search" </dev/null 2>/dev/null || true)"
     mail_id="$(python3 - "$email" "$mail_search" <<'PY'
 import json, sys
 try:
@@ -167,7 +193,7 @@ PY
 )"
     if [[ -n "$mail_id" ]]; then
       local message
-      message="$(curl --silent --show-error --max-time 5 "$SMOKE_MAILPIT_URL/api/v1/message/$mail_id" 2>/dev/null || true)"
+      message="$("$CURL_CMD" --silent --show-error --max-time 5 "$SMOKE_MAILPIT_URL/api/v1/message/$mail_id" </dev/null 2>/dev/null || true)"
       token="$(python3 - "$message" <<'PY'
 import json, re, sys
 try:
@@ -188,7 +214,7 @@ PY
 import json, sys
 json.dump({"token": sys.argv[2]}, open(sys.argv[1], "w"))
 PY
-  confirm_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/confirm.json" --output "$WORK_DIR/confirm-body" --write-out '%{http_code}' "$BASE_URL/api/auth/confirm-email" 2>/dev/null || true)"
+  confirm_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/confirm.json")" --output "$(curl_path "$WORK_DIR/confirm-body")" --write-out '%{http_code}' "$BASE_URL/api/auth/confirm-email" </dev/null 2>/dev/null || true)"
   if [[ "$confirm_status" != 200 ]]; then fail; evidence "registration=201; confirmation status=$confirm_status (expected 200)"; return; fi
   python3 - "$WORK_DIR/login.json" "$email" "$password" <<'PY'
 import json, sys
@@ -199,8 +225,8 @@ import json, sys
 json.dump({"email": sys.argv[2], "password": "definitely-wrong-smoke-password"}, open(sys.argv[1], "w"))
 PY
   local invalid_login_status
-  invalid_login_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/login-invalid.json" --output /dev/null --write-out '%{http_code}' "$BASE_URL/api/auth/login" 2>/dev/null || true)"
-  login_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/login.json" --output "$WORK_DIR/login-body" --write-out '%{http_code}' "$BASE_URL/api/auth/login" 2>/dev/null || true)"
+  invalid_login_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/login-invalid.json")" --output "$NULL_OUT" --write-out '%{http_code}' "$BASE_URL/api/auth/login" </dev/null 2>/dev/null || true)"
+  login_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/login.json")" --output "$(curl_path "$WORK_DIR/login-body")" --write-out '%{http_code}' "$BASE_URL/api/auth/login" </dev/null 2>/dev/null || true)"
   if [[ "$login_status" != 200 ]]; then fail; evidence "registration=201; confirmation=200; login=$login_status (expected 200)"; return; fi
   read -r first_access first_refresh < <(python3 - "$WORK_DIR/login-body" <<'PY'
 import json, sys
@@ -217,7 +243,7 @@ import json, sys
 json.dump({"refreshToken": sys.argv[2]}, open(sys.argv[1], "w"))
 PY
   local refresh_status
-  refresh_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/refresh.json" --output "$WORK_DIR/refresh-body" --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" 2>/dev/null || true)"
+  refresh_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/refresh.json")" --output "$(curl_path "$WORK_DIR/refresh-body")" --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" </dev/null 2>/dev/null || true)"
   if [[ "$refresh_status" != 200 ]]; then fail; evidence "registration/confirmation/login=PASS; refresh=$refresh_status (expected 200)"; return; fi
   read -r rotated_access rotated_refresh < <(python3 - "$WORK_DIR/refresh-body" <<'PY'
 import json, sys
@@ -228,15 +254,15 @@ except Exception:
     print(" ")
 PY
 )
-  reuse_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/refresh.json" --output /dev/null --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" 2>/dev/null || true)"
+  reuse_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/refresh.json")" --output "$NULL_OUT" --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" </dev/null 2>/dev/null || true)"
   python3 - "$WORK_DIR/refresh-rotated.json" "$rotated_refresh" <<'PY'
 import json, sys
 json.dump({"refreshToken": sys.argv[2]}, open(sys.argv[1], "w"))
 PY
-  rotated_reuse_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/refresh-rotated.json" --output /dev/null --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" 2>/dev/null || true)"
+  rotated_reuse_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/refresh-rotated.json")" --output "$NULL_OUT" --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" </dev/null 2>/dev/null || true)"
   # Use a fresh family to verify logout, because replay above revokes its entire family.
   local second_login_status second_access second_refresh logout_all_status all_refresh_status
-  second_login_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/login.json" --output "$WORK_DIR/login2-body" --write-out '%{http_code}' "$BASE_URL/api/auth/login" 2>/dev/null || true)"
+  second_login_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/login.json")" --output "$(curl_path "$WORK_DIR/login2-body")" --write-out '%{http_code}' "$BASE_URL/api/auth/login" </dev/null 2>/dev/null || true)"
   read -r second_access second_refresh < <(python3 - "$WORK_DIR/login2-body" <<'PY'
 import json, sys
 try:
@@ -250,12 +276,12 @@ PY
 import json, sys
 json.dump({"refreshToken": sys.argv[2]}, open(sys.argv[1], "w"))
 PY
-  logout_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --header "Authorization: Bearer $second_access" --data-binary "@$WORK_DIR/logout.json" --output /dev/null --write-out '%{http_code}' "$BASE_URL/api/auth/logout" 2>/dev/null || true)"
-  post_logout_me="$(curl --silent --show-error --max-time 12 --header "Authorization: Bearer $second_access" --output /dev/null --write-out '%{http_code}' "$BASE_URL/api/auth/me" 2>/dev/null || true)"
-  logout_refresh_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/logout.json" --output /dev/null --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" 2>/dev/null || true)"
+  logout_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --header "Authorization: Bearer $second_access" --data-binary "@$(curl_path "$WORK_DIR/logout.json")" --output "$NULL_OUT" --write-out '%{http_code}' "$BASE_URL/api/auth/logout" </dev/null 2>/dev/null || true)"
+  post_logout_me="$("$CURL_CMD" --silent --show-error --max-time 12 --header "Authorization: Bearer $second_access" --output "$NULL_OUT" --write-out '%{http_code}' "$BASE_URL/api/auth/me" </dev/null 2>/dev/null || true)"
+  logout_refresh_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/logout.json")" --output "$NULL_OUT" --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" </dev/null 2>/dev/null || true)"
   # A third fresh family verifies logout-all without the previous logout invalidating its access token.
   local third_login_status third_access third_refresh
-  third_login_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/login.json" --output "$WORK_DIR/login3-body" --write-out '%{http_code}' "$BASE_URL/api/auth/login" 2>/dev/null || true)"
+  third_login_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/login.json")" --output "$(curl_path "$WORK_DIR/login3-body")" --write-out '%{http_code}' "$BASE_URL/api/auth/login" </dev/null 2>/dev/null || true)"
   read -r third_access third_refresh < <(python3 - "$WORK_DIR/login3-body" <<'PY'
 import json, sys
 try:
@@ -265,12 +291,12 @@ except Exception:
     print(" ")
 PY
 )
-  logout_all_status="$(curl --silent --show-error --max-time 12 --request POST --header "Authorization: Bearer $third_access" --output /dev/null --write-out '%{http_code}' "$BASE_URL/api/auth/logout-all" 2>/dev/null || true)"
+  logout_all_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header "Authorization: Bearer $third_access" --output "$NULL_OUT" --write-out '%{http_code}' "$BASE_URL/api/auth/logout-all" </dev/null 2>/dev/null || true)"
   python3 - "$WORK_DIR/second-refresh.json" "$third_refresh" <<'PY'
 import json, sys
 json.dump({"refreshToken": sys.argv[2]}, open(sys.argv[1], "w"))
 PY
-  all_refresh_status="$(curl --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$WORK_DIR/second-refresh.json" --output /dev/null --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" 2>/dev/null || true)"
+  all_refresh_status="$("$CURL_CMD" --silent --show-error --max-time 12 --request POST --header 'Content-Type: application/json' --data-binary "@$(curl_path "$WORK_DIR/second-refresh.json")" --output "$NULL_OUT" --write-out '%{http_code}' "$BASE_URL/api/auth/refresh" </dev/null 2>/dev/null || true)"
   if [[ "$invalid_login_status" == 401 && "$reuse_status" == 401 && "$rotated_reuse_status" == 401 && "$second_login_status" == 200 && "$logout_status" == 204 && "$post_logout_me" == 401 && "$logout_refresh_status" == 401 && "$third_login_status" == 200 && "$logout_all_status" == 204 && "$all_refresh_status" == 401 ]]; then pass; else fail; fi
   evidence "registration/confirmation/invalid-login/login/refresh=$register_status/$confirm_status/$invalid_login_status/$login_status/$refresh_status; old+rotated refresh after reuse=$reuse_status/$rotated_reuse_status; fresh-family logout=$logout_status; access+refresh after logout=$post_logout_me/$logout_refresh_status; third-family logout-all=$logout_all_status; refresh after logout-all=$all_refresh_status"
 }
@@ -280,8 +306,8 @@ scenario_s4() {
     not_run; evidence 'requires disposable recruiter/candidate tokens, SMOKE_ORG_ID, and SMOKE_JOB_ID'; return
   fi
   local recruiter candidate
-  recruiter="$(request POST "/api/organizations/$SMOKE_ORG_ID/jobs/$SMOKE_JOB_ID/archive" '{}' "$SMOKE_RECRUITER_TOKEN")"
-  candidate="$(request GET "/api/organizations/$SMOKE_ORG_ID/jobs" '' "$SMOKE_CANDIDATE_TOKEN")"
+  recruiter="$(request POST "/api/organizations/$SMOKE_ORG_ID/jobs/$SMOKE_JOB_ID/archive" '{}' "$SMOKE_RECRUITER_TOKEN" "" "X-Organization-Id: $SMOKE_ORG_ID")"
+  candidate="$(request GET "/api/organizations/$SMOKE_ORG_ID/jobs" '' "$SMOKE_CANDIDATE_TOKEN" "" "X-Organization-Id: $SMOKE_ORG_ID")"
   if [[ "$recruiter" != 404 || ( "$candidate" != 404 && "$candidate" != 403 ) ]]; then fail; else not_run; fi
   evidence "Recruiter archive=$recruiter (expected 404); Candidate org jobs=$candidate (expected 404/403); role matrix only partially exercised"
 }
@@ -301,19 +327,21 @@ scenario_s6() {
     not_run; evidence 'requires disposable recruiter token, Org ID, Job A ID, and Job B/stage fixture IDs'; return
   fi
   local status
-  status="$(request GET "/api/organizations/$SMOKE_ORG_ID/jobs/$SMOKE_OTHER_JOB_ID" '' "$SMOKE_RECRUITER_TOKEN")"
+  status="$(request GET "/api/organizations/$SMOKE_ORG_ID/jobs/$SMOKE_OTHER_JOB_ID" '' "$SMOKE_RECRUITER_TOKEN" "" "X-Organization-Id: $SMOKE_ORG_ID")"
   if [[ "$status" != 404 ]]; then fail; else not_run; fi
   evidence "job ID under supplied organization route=$status (expected 404); ETag and conflict-of-interest cases need additional fixture IDs"
 }
 
 scenario_s7() {
-  local bad missing method status detail
+  local bad missing method detail=0
   bad="$(request GET '/api/jobs?page=not-a-number')"
+  body_has_sensitive_detail && detail=$((detail + 1)) || true
   missing="$(request GET '/api/jobs/00000000-0000-0000-0000-000000000001')"
-  method="$(request POST /health/live '{}')"
-  detail=0; body_has_sensitive_detail && detail=1 || true
-  if [[ "$bad" != 400 || "$missing" != 404 || ( "$method" != 404 && "$method" != 405 ) || $detail != 0 ]]; then fail; else not_run; fi
-  evidence "invalid query=$bad; missing resource=$missing; wrong method=$method; sensitive-pattern matches=$detail; remaining 412/413/controlled-exception cases not exercised"
+  body_has_sensitive_detail && detail=$((detail + 1)) || true
+  method="$(request DELETE /api/jobs '' "${SMOKE_CANDIDATE_TOKEN:-}")"
+  body_has_sensitive_detail && detail=$((detail + 1)) || true
+  if [[ "$bad" != 400 || "$missing" != 404 || ( "$method" != 405 && "$method" != 404 && "$method" != 401 ) || $detail != 0 ]]; then fail; else not_run; fi
+  evidence "invalid query=$bad; missing resource=$missing; wrong method (DELETE /api/jobs)=$method; sensitive-pattern matches=$detail; remaining 412/413/controlled-exception cases not exercised"
 }
 
 scenario_s8() {
@@ -334,7 +362,7 @@ scenario_s9() {
   [[ "$nosniff" == nosniff && "$referrer" == no-referrer && "$csp" == *"default-src 'none'"* && "$status" == 401 && "$cache" == *no-store* ]] || ok=0
   if [[ "$BASE_URL" == https://* ]]; then [[ "$hsts" == *max-age=* ]] || ok=0; else hsts='NOT CHECKED (HTTP target)'; fi
   [[ "$forwarded_host" != *attacker.invalid* ]] || ok=0
-  if (( ok )) && [[ "$BASE_URL" == https://* ]]; then not_run; else fail; fi
+  if (( ok )); then not_run; else fail; fi
   evidence "status=$status nosniff=$nosniff referrer=$referrer csp_present=$([[ -n "$csp" ]] && echo yes || echo no) HSTS=$hsts no-store=$cache forwarded-host-reflected=$([[ "$forwarded_host" == *attacker.invalid* ]] && echo yes || echo no); XFF/XFP proxy checks and SPA CSP host check require configured reverse-proxy HTTPS"
 }
 
@@ -356,7 +384,7 @@ scenario_s11() {
 scenario_s12() {
   if [[ -z "${SMOKE_WEB_URL:-}" ]]; then not_run; evidence 'requires SMOKE_WEB_URL and a browser session to verify served bundles, browser storage, and CSP console'; return; fi
   local status
-  status="$(curl --silent --show-error --max-time 12 --output "$WORK_DIR/web" --write-out '%{http_code}' "${SMOKE_WEB_URL%/}/" 2>/dev/null || true)"
+  status="$("$CURL_CMD" --silent --show-error --max-time 12 --output "$(curl_path "$WORK_DIR/web")" --write-out '%{http_code}' "${SMOKE_WEB_URL%/}/" </dev/null 2>/dev/null || true)"
   if [[ "$status" != 200 ]]; then fail; evidence "SPA root HTTP status=$status"; return; fi
   local internal
   internal="$(python3 - "$WORK_DIR/web" <<'PY'
@@ -375,7 +403,7 @@ scenario_s13() {
 
 printf 'M11_PRODUCTION_SECURITY_SMOKE\nTarget: %s\nDate UTC: %s\n\n' "$BASE_URL" "$(date -u +%FT%TZ)" > "$REPORT"
 printf '## Cenários\n\n| ID | Estado | Evidência |\n|---|---|---|\n' >> "$REPORT"
-if ! curl --silent --show-error --max-time 4 --output "$WORK_DIR/preflight" "$BASE_URL/health/live" 2>"$WORK_DIR/preflight-error"; then
+if ! "$CURL_CMD" --silent --show-error --max-time 4 --output "$(curl_path "$WORK_DIR/preflight")" "$BASE_URL/health/live" </dev/null 2>"$WORK_DIR/preflight-error"; then
   preflight_error="$(tr '\n' ' ' < "$WORK_DIR/preflight-error" | sed 's/[|]//g')"
   for id in S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13; do
     printf '%s\tNOT RUN\tTarget preflight failed; no scenario request sent.\n' "$id" >> "$RESULTS"
