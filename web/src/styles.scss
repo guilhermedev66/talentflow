@@ -4,6 +4,7 @@
    Contraste verificado: texto #1a1d21 sobre #fff = 16:1; primario #0b5cad sobre #fff = 6.6:1.
    --------------------------------------------------------------------------------------------- */
 :root {
+  /* Cores (semanticas) */
   --color-text: #1a1d21;
   --color-text-muted: #4a5260;
   --color-bg: #ffffff;
@@ -13,25 +14,45 @@
   --color-primary-contrast: #ffffff;
   --color-danger: #a4161a;
   --color-danger-bg: #fdecec;
+  --color-success: #1b6e3c;
+  --color-success-bg: #e8f5ec;
+  --color-info-bg: #eaf2fb;
   --color-focus: #ffbf47;
 
+  /* Tipografia */
   --font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-size-base: 1rem;
   --font-size-sm: 0.875rem;
+  --font-size-lg: 1.25rem;
+  --font-size-h1: 1.5rem;
+  --font-weight-normal: 400;
+  --font-weight-strong: 600;
+  --font-weight-bold: 700;
+  --line-height-base: 1.5;
 
+  /* Espacamento, bordas, sombras, movimento */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
   --space-6: 1.5rem;
+  --space-8: 2rem;
+  --radius-sm: 3px;
   --radius-md: 6px;
+  --radius-lg: 12px;
+  --border-width: 1px;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 8%);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 12%);
+  --transition-fast: 120ms ease-out;
+
+  /* Layout. Breakpoints (CSS nao aceita var() em @media): 40rem (sm) e 64rem (lg). */
   --content-width: 64rem;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
-body { margin: 0; font-family: var(--font-family); font-size: var(--font-size-base); color: var(--color-text); background: var(--color-bg); line-height: 1.5; }
+body { margin: 0; font-family: var(--font-family); font-size: var(--font-size-base); color: var(--color-text); background: var(--color-bg); line-height: var(--line-height-base); }
 main { max-width: var(--content-width); margin: 0 auto; padding: var(--space-6) var(--space-4); }
-h1 { font-size: 1.5rem; margin-top: 0; }
+h1 { font-size: var(--font-size-h1); margin-top: 0; }
 a { color: var(--color-primary); }
 
 :focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
@@ -50,6 +71,8 @@ button.tf-link { background: none; border: none; color: var(--color-primary); te
 .tf-row input { width: auto; flex: 1; }
 .tf-list { list-style: none; padding: 0; }
 .tf-list li { padding: var(--space-3) 0; border-bottom: 1px solid var(--color-border); display: flex; flex-direction: column; }
+.tf-card { border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); padding: var(--space-4); background: var(--color-bg); }
+@media (max-width: 40rem) { .tf-header { flex-direction: column; align-items: flex-start; gap: var(--space-2); } main { padding: var(--space-4) var(--space-3); } }
 .tf-prewrap { white-space: pre-wrap; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

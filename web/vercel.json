@@ -1,0 +1,8 @@
+{
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist/talentflow-web/browser",
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://API_HOST_PLACEHOLDER/api/:path*" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}

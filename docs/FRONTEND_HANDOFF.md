@@ -337,3 +337,14 @@ Antes de considerar o reskin pronto para merge/release, verificar todos os itens
 - [ ] **Acessibilidade:** contraste ≥ 4.5:1, `:focus-visible` claro, skip link funcional, landmarks corretos, labels acoplados (`for/id`), alertas em `role="alert"`, navegação completa por teclado (inclusive Kanban e modais) e `prefers-reduced-motion` respeitado.
 - [ ] **Responsividade:** usável em desktop e mobile (incluindo tabelas de auditoria/analytics, formulários de perfil e colunas do Kanban) sem overflow horizontal quebrando ações críticas.
 - [ ] **Dependências limpas:** `npm audit --omit=dev --audit-level=high` sem vulnerabilidades altas/críticas e nenhum segredo introduzido em `web/src/` ou `web/environments/`.
+
+---
+
+## 10. Atualização 2026-12-05 — fundação de design e procedimento de reskin
+
+- **Tokens ampliados** (`web/src/styles.scss`): success/info, escala tipográfica, pesos, `--space-8`, raios sm/lg, sombras, transição. Documento canônico: `/DESIGN.md`.
+- **Novos componentes** em `shared/ui`: `tf-state` (loading/empty/error/success), `tf-page` (layout de página); `tf-alert` ganhou `kind="success"`. Aplicados só em `features/public/jobs-list.ts`; migrar as demais páginas é trabalho pendente e mecânico.
+- **Arquivos que o Orca pode alterar visualmente:** `web/src/styles.scss`, `web/src/app/shared/ui/*`, `styles:`/`template` dos componentes em `features/**` (sem mexer em lógica, `inject`, formulários, `api/` e `core/`).
+- **Dados sintéticos de demonstração:** `scripts/backup/seed-synthetic.sh` / `.sql` (dados fictícios) e as fixtures descartáveis de `scripts/smoke` e `scripts/e2e`.
+- **Procedimento para aplicar um design system:** (1) ler `DESIGN.md` e `docs/DESIGN_REFERENCES.md`; (2) trocar tokens; (3) reimplementar `shared/ui` mantendo seletores e inputs; (4) migrar páginas para `tf-state`/`tf-page`; (5) rodar `npm run lint`, `npm test -- --watch=false`, `npm run build`, `./scripts/e2e/run.sh`; (6) atualizar `DESIGN.md`.
+- Inventário de páginas: tabela de rotas na §2 e catálogo na §5. Fluxos críticos preservados: login/refresh/logout, convite e confirmação por fragmento, candidatura com Idempotency-Key, avaliação com cronômetro do servidor, pipeline com If-Match, LGPD (exportação/exclusão com reautenticação).

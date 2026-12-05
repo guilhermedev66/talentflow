@@ -5,13 +5,14 @@ import { PublicJobsApi } from '../../api/public-jobs.api';
 import { PublicJobPage } from '../../api/models';
 import { errorMessage } from '../../core/http/error-message';
 import { TranslatePipe } from '../../core/i18n/i18n';
-import { AlertComponent } from '../../shared/ui/alert';
+import { PageComponent } from '../../shared/ui/page';
+import { StateComponent } from '../../shared/ui/state';
 
 @Component({
   selector: 'tf-jobs-list',
-  imports: [ReactiveFormsModule, RouterLink, TranslatePipe, AlertComponent],
+  imports: [ReactiveFormsModule, RouterLink, TranslatePipe, PageComponent, StateComponent],
   template: `
-    <h1>{{ 'jobs.title' | t }}</h1>
+    <tf-page [heading]="'jobs.title' | t">
     <form class="tf-row" (ngSubmit)="search()" role="search">
       <label for="q">{{ 'jobs.query' | t }}</label>
       <input id="q" type="search" maxlength="100" [formControl]="q" />
@@ -28,13 +29,13 @@ import { AlertComponent } from '../../shared/ui/alert';
     </form>
 
     @if (error(); as message) {
-      <tf-alert>{{ message }}</tf-alert>
+      <tf-state kind="error">{{ message }}</tf-state>
     }
     @if (loading()) {
-      <p aria-live="polite">{{ 'common.loading' | t }}</p>
+      <tf-state kind="loading">{{ 'common.loading' | t }}</tf-state>
     } @else if (data(); as page) {
       @if (page.items.length === 0) {
-        <p>{{ 'jobs.empty' | t }}</p>
+        <tf-state kind="empty">{{ 'jobs.empty' | t }}</tf-state>
       }
       <ul class="tf-list">
         @for (job of page.items; track job.id) {
@@ -52,6 +53,7 @@ import { AlertComponent } from '../../shared/ui/alert';
         </button>
       </nav>
     }
+    </tf-page>
   `,
 })
 export class JobsListPage {

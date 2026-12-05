@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+!.env.example
+**/node_modules
+**/bin
+**/obj
+web/dist
+web/.angular
+.storage
+TestResults
